@@ -47,18 +47,14 @@ def import_lut_file(
     settings: Settings = Depends(get_settings),
 ) -> LutResponse:
     try:
-        source = Path(payload.source_path)
-        do_import_lut(source, settings.luts_dir)
-        # find the imported one
-        all_luts = do_list_luts(settings.luts_dir)
-        matched = next((l for l in all_luts if l.filename == source.name), all_luts[0])
+        imported = do_import_lut(Path(payload.source_path), settings.luts_dir)
         return LutResponse(
-            id=matched.id,
-            name=matched.name,
-            filename=matched.filename,
-            path=matched.path,
-            size_bytes=matched.size_bytes,
-            is_builtin=matched.is_builtin,
+            id=imported.id,
+            name=imported.name,
+            filename=imported.filename,
+            path=imported.path,
+            size_bytes=imported.size_bytes,
+            is_builtin=imported.is_builtin,
         )
     except FileNotFoundError as err:
         raise HTTPException(status_code=404, detail=str(err))

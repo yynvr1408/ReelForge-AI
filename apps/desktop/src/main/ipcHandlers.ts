@@ -1,11 +1,69 @@
 import { app, ipcMain, dialog, shell, type BrowserWindow } from 'electron';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 
 import { IPC_CHANNELS } from '../shared/ipc-contract';
 import type { ServiceClient } from './serviceClient';
+
+function requireNonEmptyString(value: unknown, label: string): string {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0')) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return value.trim();
+}
+
+function requireExistingAbsolutePath(value: unknown, label: string): string {
+  const candidate = requireNonEmptyString(value, label);
+  if (!path.isAbsolute(candidate)) {
+    throw new Error(`${label} must be an absolute path`);
+  }
+  const resolved = path.resolve(candidate);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`${label} does not exist`);
+  }
+  return resolved;
+}
+
+function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+function checkWindowsSignature(filePath: string): Promise<string> {
+  if (process.platform !== 'win32') return Promise.resolve('Unsupported');
+  return new Promise((resolve) => {
+    // Use execFile with a fixed argument array (no shell interpolation).
+    const escapedPath = filePath.replaceAll("'", "''");
+    execFile(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-AuthenticodeSignature -LiteralPath '${escapedPath}').Status`,
+      ],
+      { windowsHide: true, timeout: 10_000 },
+      (err, stdout) => {
+        if (err) {
+          resolve('Unknown');
+          return;
+        }
+        resolve(stdout.trim() || 'Unknown');
+      },
+    );
+  });
+}
+
+const DISALLOWED_SIGNATURES = new Set(['HashMismatch', 'NotTrusted']);
 
 /**
  * Registers every IPC handler the renderer is allowed to call. This is
@@ -546,14 +604,20 @@ export function registerIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.openPathInShell,
     async (_event, targetPath: string) => {
-      await shell.showItemInFolder(targetPath);
+      const resolved = requireExistingAbsolutePath(targetPath, 'targetPath');
+      await shell.showItemInFolder(resolved);
     },
   );
 
   ipcMain.handle(
     IPC_CHANNELS.openFolderInShell,
     async (_event, folderPath: string) => {
-      const errorMessage = await shell.openPath(folderPath);
+      const resolved = requireExistingAbsolutePath(folderPath, 'folderPath');
+      const stat = fs.statSync(resolved);
+      if (!stat.isDirectory()) {
+        throw new Error('openFolderInShell only allows directories');
+      }
+      const errorMessage = await shell.openPath(resolved);
       if (errorMessage) {
         throw new Error(errorMessage);
       }
@@ -563,7 +627,8 @@ export function registerIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.revealInShell,
     async (_event, filePath: string) => {
-      await shell.showItemInFolder(filePath);
+      const resolved = requireExistingAbsolutePath(filePath, 'filePath');
+      await shell.showItemInFolder(resolved);
     },
   );
 
@@ -651,6 +716,83 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.modelManagerInfo, async () => {
     return requireClient().get('/models');
   });
+
+  ipcMain.handle(IPC_CHANNELS.modelManagerImportPacingDialog, async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import local pacing model checkpoint',
+      properties: ['openFile'],
+      filters: [{ name: 'Model checkpoint JSON', extensions: ['json'] }],
+    });
+    return result.canceled || result.filePaths.length === 0
+      ? null
+      : result.filePaths[0];
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.modelManagerImportPacing,
+    async (
+      _event,
+      payload: { sourcePath: string; expectedSha256?: string },
+    ) => {
+      const sourcePath = requireExistingAbsolutePath(
+        payload?.sourcePath,
+        'sourcePath',
+      );
+      return requireClient().post('/models/import', {
+        source_path: sourcePath,
+        expected_sha256: payload.expectedSha256?.trim() || undefined,
+      });
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.modelManagerImportSemanticDialog, async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import local semantic model manifest (manifest.json)',
+      properties: ['openFile'],
+      filters: [{ name: 'Model manifest JSON', extensions: ['json'] }],
+    });
+    return result.canceled || result.filePaths.length === 0
+      ? null
+      : result.filePaths[0];
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.modelManagerImportSemantic,
+    async (_event, payload: { manifestPath: string }) => {
+      const manifestPath = requireExistingAbsolutePath(
+        payload?.manifestPath,
+        'manifestPath',
+      );
+      return requireClient().post('/models/semantic/import', {
+        manifest_path: manifestPath,
+      });
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.modelManagerActivateSemantic,
+    async (_event, modelId: string) => {
+      const safeId = requireNonEmptyString(modelId, 'modelId');
+      return requireClient().post(
+        `/models/semantic/${encodeURIComponent(safeId)}/activate`,
+        {},
+      );
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.modelManagerDeactivateSemantic, async () => {
+    return requireClient().post('/models/semantic/deactivate', {});
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.modelManagerDeleteSemantic,
+    async (_event, modelId: string) => {
+      const safeId = requireNonEmptyString(modelId, 'modelId');
+      return requireClient().delete(
+        `/models/semantic/${encodeURIComponent(safeId)}`,
+      );
+    },
+  );
 
   ipcMain.handle(IPC_CHANNELS.storageInfo, async () => {
     return requireClient().get('/storage');
@@ -752,14 +894,6 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.trainingDatasetSeed, async () => {
-    return requireClient().post('/training/dataset/seed');
-  });
-
-  ipcMain.handle(IPC_CHANNELS.trainingDatasetFromReels, async () => {
-    return requireClient().post('/training/dataset/from-reels');
-  });
-
   ipcMain.handle(IPC_CHANNELS.lutList, async () => {
     return requireClient().get('/luts');
   });
@@ -817,15 +951,58 @@ export function registerIpcHandlers(
     return 0;
   }
 
+  const MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB
+
   function downloadReleaseFile(url: string, destPath: string): Promise<void> {
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        try {
+          if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+        } catch {
+          // ignore cleanup failure
+        }
+        reject(err);
+      };
+
       function get(currentUrl: string, redirectCount = 0) {
         if (redirectCount > 5) {
-          reject(new Error('Too many redirects while downloading update'));
+          fail(new Error('Too many redirects while downloading update'));
+          return;
+        }
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(currentUrl);
+        } catch {
+          fail(new Error('Invalid installer URL'));
+          return;
+        }
+        const allowedHosts = new Set([
+          'github.com',
+          'objects.githubusercontent.com',
+          'release-assets.githubusercontent.com',
+          'github-releases.githubusercontent.com',
+        ]);
+        if (
+          parsedUrl.protocol !== 'https:' ||
+          !allowedHosts.has(parsedUrl.hostname)
+        ) {
+          fail(new Error('Installer URL must use HTTPS from the release host'));
+          return;
+        }
+        if (
+          parsedUrl.hostname === 'github.com' &&
+          !parsedUrl.pathname.startsWith(
+            `/yynvr1408/reelforge-ai-releases/releases/download/`,
+          )
+        ) {
+          fail(new Error('Installer URL is not from the allowed release path'));
           return;
         }
         const req = https.get(
-          currentUrl,
+          parsedUrl,
           { headers: { 'User-Agent': 'ReelForge-AI-Desktop' } },
           (res) => {
             if (
@@ -834,35 +1011,123 @@ export function registerIpcHandlers(
               res.statusCode < 400 &&
               res.headers.location
             ) {
+              res.resume();
               get(res.headers.location, redirectCount + 1);
               return;
             }
             if (res.statusCode !== 200) {
-              reject(new Error(`Download failed with HTTP ${res.statusCode}`));
+              res.resume();
+              fail(new Error(`Download failed with HTTP ${res.statusCode}`));
               return;
             }
+            let downloaded = 0;
             const fileStream = fs.createWriteStream(destPath);
+            res.on('data', (chunk: Buffer) => {
+              downloaded += chunk.length;
+              if (downloaded > MAX_DOWNLOAD_BYTES) {
+                res.destroy();
+                fileStream.destroy();
+                fail(new Error('Installer download exceeded 1 GB limit'));
+              }
+            });
             res.pipe(fileStream);
             fileStream.on('finish', () => {
-              fileStream.close(() => resolve());
+              if (settled) return;
+              fileStream.close(() => {
+                settled = true;
+                resolve();
+              });
             });
-            fileStream.on('error', (err) => {
-              try {
-                fs.unlinkSync(destPath);
-              } catch {}
-              reject(err);
-            });
+            fileStream.on('error', (err) => fail(err));
+            res.on('error', (err) => fail(err));
           },
         );
-        req.on('error', (err) => {
-          try {
-            fs.unlinkSync(destPath);
-          } catch {}
-          reject(err);
+        req.setTimeout(60_000, () => {
+          req.destroy(new Error('Installer download timed out'));
         });
+        req.on('error', (err) => fail(err));
       }
       get(url);
     });
+  }
+
+  function extractAssetSha256(
+    asset: { digest?: string | null } | undefined,
+  ): string | null {
+    if (!asset?.digest) return null;
+    const raw = asset.digest.trim().toLowerCase();
+    const match = raw.match(/^(?:sha256:)?([0-9a-f]{64})$/);
+    return match ? match[1] : null;
+  }
+
+  function getLocalReleaseCandidateDirs(): string[] {
+    return [
+      path.resolve(app.getAppPath(), '..', '..', 'releases'),
+      path.resolve(process.cwd(), 'releases'),
+      path.resolve(
+        app.getAppPath(),
+        '..',
+        '..',
+        'b',
+        'make',
+        'squirrel.windows',
+        'x64',
+      ),
+      path.resolve(process.cwd(), 'b', 'make', 'squirrel.windows', 'x64'),
+      path.resolve(
+        app.getAppPath(),
+        '..',
+        '..',
+        'apps',
+        'desktop',
+        'out',
+        'make',
+        'squirrel.windows',
+        'x64',
+      ),
+      path.resolve(
+        process.cwd(),
+        'apps',
+        'desktop',
+        'out',
+        'make',
+        'squirrel.windows',
+        'x64',
+      ),
+    ];
+  }
+
+  const releaseMetaCache = new Map<
+    string,
+    { mtimeMs: number; size: number; sha256: string; signatureStatus: string }
+  >();
+
+  async function getCachedReleaseMeta(
+    fullPath: string,
+    stat: fs.Stats,
+  ): Promise<{ sha256: string; signatureStatus: string }> {
+    const cached = releaseMetaCache.get(fullPath);
+    if (
+      cached &&
+      cached.mtimeMs === stat.mtimeMs &&
+      cached.size === stat.size
+    ) {
+      return {
+        sha256: cached.sha256,
+        signatureStatus: cached.signatureStatus,
+      };
+    }
+    const [sha256, signatureStatus] = await Promise.all([
+      computeFileSha256(fullPath),
+      checkWindowsSignature(fullPath),
+    ]);
+    releaseMetaCache.set(fullPath, {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      sha256,
+      signatureStatus,
+    });
+    return { sha256, signatureStatus };
   }
 
   ipcMain.handle(IPC_CHANNELS.appVersion, async () => {
@@ -882,6 +1147,7 @@ export function registerIpcHandlers(
             'User-Agent': 'ReelForge-AI-Desktop',
             Accept: 'application/vnd.github.v3+json',
           },
+          signal: AbortSignal.timeout(10_000),
         },
       );
 
@@ -915,6 +1181,7 @@ export function registerIpcHandlers(
           browser_download_url: string;
           size: number;
           content_type: string;
+          digest?: string | null;
         }>;
       };
 
@@ -929,6 +1196,7 @@ export function registerIpcHandlers(
         browserDownloadUrl: a.browser_download_url,
         sizeBytes: a.size,
         contentType: a.content_type,
+        digest: a.digest ?? null,
       }));
 
       const setupAsset =
@@ -983,6 +1251,7 @@ export function registerIpcHandlers(
             'User-Agent': 'ReelForge-AI-Desktop',
             Accept: 'application/vnd.github.v3+json',
           },
+          signal: AbortSignal.timeout(10_000),
         },
       );
 
@@ -1002,6 +1271,7 @@ export function registerIpcHandlers(
           name: string;
           browser_download_url: string;
           size: number;
+          digest?: string | null;
         }>;
       }>;
 
@@ -1029,6 +1299,7 @@ export function registerIpcHandlers(
             installerUrl: setupAsset ? setupAsset.browser_download_url : null,
             installerName: setupAsset ? setupAsset.name : null,
             installerSize: setupAsset ? setupAsset.size : null,
+            installerSha256: extractAssetSha256(setupAsset),
             isCurrent: cmp === 0,
             isNewer: cmp > 0,
           };
@@ -1040,10 +1311,24 @@ export function registerIpcHandlers(
 
   ipcMain.handle(
     IPC_CHANNELS.installRelease,
-    async (_event, payload: { installerUrl: string; version: string }) => {
-      const { installerUrl, version } = payload;
-      if (!installerUrl) {
-        throw new Error('No installer download URL provided');
+    async (
+      _event,
+      payload: {
+        installerUrl: string;
+        version: string;
+        expectedSha256?: string | null;
+      },
+    ) => {
+      const installerUrl = requireNonEmptyString(
+        payload?.installerUrl,
+        'installerUrl',
+      );
+      const version = requireNonEmptyString(payload?.version, 'version');
+      const expectedDigest = payload?.expectedSha256
+        ? payload.expectedSha256.trim().toLowerCase()
+        : null;
+      if (expectedDigest && !/^[0-9a-f]{64}$/.test(expectedDigest)) {
+        throw new Error('Invalid expected SHA-256 digest format');
       }
 
       const tempDir = app.getPath('temp');
@@ -1054,6 +1339,30 @@ export function registerIpcHandlers(
 
       if (!fs.existsSync(targetPath)) {
         throw new Error('Downloaded installer file could not be found');
+      }
+
+      const actualSha256 = await computeFileSha256(targetPath);
+      if (expectedDigest && actualSha256 !== expectedDigest) {
+        try {
+          fs.unlinkSync(targetPath);
+        } catch {
+          // ignore
+        }
+        throw new Error(
+          `Downloaded installer failed SHA-256 verification (expected ${expectedDigest.slice(0, 12)}…, got ${actualSha256.slice(0, 12)}…).`,
+        );
+      }
+
+      const signatureStatus = await checkWindowsSignature(targetPath);
+      if (DISALLOWED_SIGNATURES.has(signatureStatus)) {
+        try {
+          fs.unlinkSync(targetPath);
+        } catch {
+          // ignore
+        }
+        throw new Error(
+          `Downloaded installer failed Windows signature check (${signatureStatus}).`,
+        );
       }
 
       // Launch the Windows installer detached
@@ -1070,48 +1379,20 @@ export function registerIpcHandlers(
 
       return {
         success: true,
-        message:
-          'Installer launched successfully. ReelForge AI is now closing to apply update.',
+        sha256: actualSha256,
+        signatureStatus,
+        message: expectedDigest
+          ? 'Installer digest verified and launched. ReelForge AI is closing to apply the update.'
+          : 'Installer launched (no published digest available; signature check: ' +
+            signatureStatus +
+            '). ReelForge AI is closing to apply the update.',
       };
     },
   );
 
   ipcMain.handle(IPC_CHANNELS.listLocalReleases, async () => {
     const currentVersion = app.getVersion().replace(/^v/, '');
-    const candidateDirs = [
-      path.resolve(app.getAppPath(), '..', '..', 'releases'),
-      path.resolve(process.cwd(), 'releases'),
-      path.resolve(
-        app.getAppPath(),
-        '..',
-        '..',
-        'b',
-        'make',
-        'squirrel.windows',
-        'x64',
-      ),
-      path.resolve(process.cwd(), 'b', 'make', 'squirrel.windows', 'x64'),
-      path.resolve(
-        app.getAppPath(),
-        '..',
-        '..',
-        'apps',
-        'desktop',
-        'out',
-        'make',
-        'squirrel.windows',
-        'x64',
-      ),
-      path.resolve(
-        process.cwd(),
-        'apps',
-        'desktop',
-        'out',
-        'make',
-        'squirrel.windows',
-        'x64',
-      ),
-    ];
+    const candidateDirs = getLocalReleaseCandidateDirs();
 
     const results: Array<{
       filename: string;
@@ -1120,6 +1401,8 @@ export function registerIpcHandlers(
       sizeBytes: number;
       modifiedAt: string;
       isCurrent: boolean;
+      sha256: string;
+      signatureStatus: string;
     }> = [];
     const seenFiles = new Set<string>();
 
@@ -1128,7 +1411,11 @@ export function registerIpcHandlers(
       try {
         const entries = fs.readdirSync(dir, { withFileTypes: true });
         for (const entry of entries) {
-          if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.exe'))
+          if (
+            !entry.isFile() ||
+            entry.isSymbolicLink() ||
+            !entry.name.toLowerCase().endsWith('.exe')
+          )
             continue;
           const fullPath = path.join(dir, entry.name);
           if (seenFiles.has(entry.name)) continue;
@@ -1138,6 +1425,7 @@ export function registerIpcHandlers(
           const match = entry.name.match(/(\d+\.\d+\.\d+)/);
           const version = match ? match[1] : 'unknown';
           const isCurrent = version === currentVersion;
+          const meta = await getCachedReleaseMeta(fullPath, stat);
 
           results.push({
             filename: entry.name,
@@ -1146,6 +1434,8 @@ export function registerIpcHandlers(
             sizeBytes: stat.size,
             modifiedAt: stat.mtime.toISOString(),
             isCurrent,
+            sha256: meta.sha256,
+            signatureStatus: meta.signatureStatus,
           });
         }
       } catch (err) {
@@ -1160,12 +1450,42 @@ export function registerIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.installLocalRelease,
     async (_event, payload: { filePath: string }) => {
-      const { filePath } = payload;
-      if (!filePath || !fs.existsSync(filePath)) {
-        throw new Error('Local installer file was not found');
+      const requested = requireExistingAbsolutePath(
+        payload?.filePath,
+        'filePath',
+      );
+      if (!requested.toLowerCase().endsWith('.exe')) {
+        throw new Error('Local installer must be an .exe file');
+      }
+      const stat = fs.lstatSync(requested);
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        throw new Error('Local installer must be a regular file');
+      }
+      const resolvedReal = fs.realpathSync(requested);
+      const allowedDirs = getLocalReleaseCandidateDirs()
+        .filter((d) => fs.existsSync(d))
+        .map((d) => fs.realpathSync(d));
+      const inAllowedDir = allowedDirs.some((dir) => {
+        const rel = path.relative(dir, resolvedReal);
+        return rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+      });
+      if (!inAllowedDir) {
+        throw new Error(
+          'Local installer must reside inside a recognized releases folder',
+        );
       }
 
-      const child = spawn(filePath, [], {
+      const [sha256, signatureStatus] = await Promise.all([
+        computeFileSha256(resolvedReal),
+        checkWindowsSignature(resolvedReal),
+      ]);
+      if (DISALLOWED_SIGNATURES.has(signatureStatus)) {
+        throw new Error(
+          `Local installer failed Windows signature check (${signatureStatus}).`,
+        );
+      }
+
+      const child = spawn(resolvedReal, [], {
         detached: true,
         stdio: 'ignore',
       });
@@ -1177,7 +1497,9 @@ export function registerIpcHandlers(
 
       return {
         success: true,
-        message: `Launching ${path.basename(filePath)}. ReelForge AI is closing to apply installation.`,
+        sha256,
+        signatureStatus,
+        message: `Launching ${path.basename(resolvedReal)} (SHA-256 ${sha256.slice(0, 12)}…, signature: ${signatureStatus}). ReelForge AI is closing to apply installation.`,
       };
     },
   );

@@ -44,20 +44,36 @@ def validate_timeline(timeline: Timeline, known_media_ids: set[str]) -> list[Val
                 )
             if track.kind == "video":
                 has_video_clip = True
-                if clip.transition_in in {"fade", "crossfade"}:
+                xfade_transitions = {"crossfade", "wipeleft", "wiperight", "slideup", "slidedown", "dissolve"}
+                if clip.transition_in == "fade" or clip.transition_in in xfade_transitions:
                     if clip.transition_duration_seconds <= 0:
                         issues.append(ValidationIssue("error", f"Clip {clip.id} transition duration must be greater than zero"))
                     if clip.transition_duration_seconds > clip.duration_seconds:
                         issues.append(ValidationIssue("error", f"Clip {clip.id} transition exceeds its duration"))
-                    if clip.transition_in == "crossfade":
+                    if clip.transition_in in xfade_transitions:
                         ordered_index = next(
                             (index for index, item in enumerate(ordered_video_clips) if item is clip),
                             -1,
                         )
                         if ordered_index == 0:
-                            issues.append(ValidationIssue("error", f"First video clip {clip.id} cannot crossfade from a previous clip"))
+                            label = (
+                                "cannot crossfade"
+                                if clip.transition_in == "crossfade"
+                                else f"cannot use {clip.transition_in}"
+                            )
+                            issues.append(
+                                ValidationIssue(
+                                    "error",
+                                    f"First video clip {clip.id} {label} without a previous clip",
+                                )
+                            )
                         elif clip.transition_duration_seconds > ordered_video_clips[ordered_index - 1].duration_seconds:
-                            issues.append(ValidationIssue("error", f"Clip {clip.id} crossfade exceeds the previous clip duration"))
+                            issues.append(
+                                ValidationIssue(
+                                    "error",
+                                    f"Clip {clip.id} {clip.transition_in} exceeds the previous clip duration",
+                                )
+                            )
 
     if not has_video_clip:
         issues.append(ValidationIssue("error", "Timeline has no video clips"))

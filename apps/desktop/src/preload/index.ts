@@ -359,6 +359,45 @@ const reelforgeApi = {
   getModelManagerInfo(): Promise<ModelManagerInfo> {
     return ipcRenderer.invoke(IPC_CHANNELS.modelManagerInfo);
   },
+  pickPacingModelFile(): Promise<string | null> {
+    return ipcRenderer.invoke(IPC_CHANNELS.modelManagerImportPacingDialog);
+  },
+  importPacingModel(payload: {
+    sourcePath: string;
+    expectedSha256?: string;
+  }): Promise<{
+    imported: boolean;
+    sha256: string;
+    sha256_verified: boolean;
+    status: TrainingModelStatus;
+  }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.modelManagerImportPacing, payload);
+  },
+  pickSemanticModelManifest(): Promise<string | null> {
+    return ipcRenderer.invoke(IPC_CHANNELS.modelManagerImportSemanticDialog);
+  },
+  importSemanticModel(payload: { manifestPath: string }): Promise<{
+    id: string;
+    name: string;
+    version: string;
+    integrity: string;
+  }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.modelManagerImportSemantic, payload);
+  },
+  activateSemanticModel(modelId: string): Promise<{
+    active_model_id: string;
+  }> {
+    return ipcRenderer.invoke(
+      IPC_CHANNELS.modelManagerActivateSemantic,
+      modelId,
+    );
+  },
+  deactivateSemanticModel(): Promise<{ active_model_id: null }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.modelManagerDeactivateSemantic);
+  },
+  deleteSemanticModel(modelId: string): Promise<{ deleted: boolean }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.modelManagerDeleteSemantic, modelId);
+  },
 
   getStorageInfo(): Promise<StorageInfo> {
     return ipcRenderer.invoke(IPC_CHANNELS.storageInfo);
@@ -401,12 +440,6 @@ const reelforgeApi = {
   }): Promise<DatasetManifest> {
     return ipcRenderer.invoke(IPC_CHANNELS.trainingDatasetManifest, filters);
   },
-  seedTrainingDataset(): Promise<DatasetManifest> {
-    return ipcRenderer.invoke(IPC_CHANNELS.trainingDatasetSeed);
-  },
-  generateTrainingDatasetFromReels(): Promise<DatasetManifest> {
-    return ipcRenderer.invoke(IPC_CHANNELS.trainingDatasetFromReels);
-  },
   getAppVersion(): Promise<AppVersionInfo> {
     return ipcRenderer.invoke(IPC_CHANNELS.appVersion);
   },
@@ -419,6 +452,7 @@ const reelforgeApi = {
   installRelease(payload: {
     installerUrl: string;
     version: string;
+    expectedSha256?: string | null;
   }): Promise<InstallReleaseResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.installRelease, payload);
   },

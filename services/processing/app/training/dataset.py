@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database.models import FeedbackEntry
+from app.training.pacing_model import FEATURE_SCHEMA_VERSION, FEATURES, RECOMMENDED_SAMPLE_COUNT
 
 if TYPE_CHECKING:
     from app.core.config import Settings
@@ -26,7 +28,7 @@ if TYPE_CHECKING:
 class DatasetSample(BaseModel):
     id: str
     target_duration_seconds: float
-    asset_count: int
+    clip_count: int
     label: str  # "too_fast" (increase) or "too_slow" (decrease)
     created_at: str
 
@@ -34,15 +36,21 @@ class DatasetSample(BaseModel):
 class DatasetManifest(BaseModel):
     id: str
     task: str = "pacing_preference"
-    version: int = 1
+    version: int = FEATURE_SCHEMA_VERSION
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     total_samples: int
     class_distribution: dict[str, int]
+    class_balance_ratio: float = 0.0
     is_balanced: bool
     meets_training_threshold: bool
+    recommended_sample_count: int = RECOMMENDED_SAMPLE_COUNT
     validation_status: str  # "ready" | "needs_more_samples" | "unbalanced"
     validation_message: str
-    feature_names: list[str] = Field(default_factory=lambda: ["target_duration_seconds", "asset_count"])
+    evaluation_limitations: list[str] = Field(default_factory=list)
+    quarantined_legacy_count: int = 0
+    excluded_synthetic_count: int = 0
+    excluded_malformed_count: int = 0
+    feature_names: list[str] = Field(default_factory=lambda: list(FEATURES))
     samples: list[DatasetSample] = Field(default_factory=list)
     checksum_sha256: str = ""
 
@@ -63,17 +71,44 @@ def build_dataset_manifest(
 
     samples: list[DatasetSample] = []
     class_counts: dict[str, int] = {"too_fast": 0, "too_slow": 0}
+    quarantined_legacy_count = 0
+    excluded_synthetic_count = 0
+    excluded_malformed_count = 0
 
     for row in feedback_rows:
         if row.action not in class_counts:
             continue
-        class_counts[row.action] += 1
         payload = row.payload_json or {}
+        if not isinstance(payload, dict):
+            excluded_malformed_count += 1
+            continue
+        training_source = payload.get("_training_source")
+        if training_source in {"synthetic_demo", "heuristic_from_reel"} or "source_reel" in payload:
+            excluded_synthetic_count += 1
+            continue
+        if training_source != "user_feedback":
+            quarantined_legacy_count += 1
+            continue
+        duration = payload.get("target_duration_seconds")
+        clip_count = payload.get("clip_count")
+        if (
+            not isinstance(duration, (int, float))
+            or isinstance(duration, bool)
+            or not math.isfinite(float(duration))
+            or not 0 < float(duration) <= 900
+            or not isinstance(clip_count, (int, float))
+            or isinstance(clip_count, bool)
+            or not math.isfinite(float(clip_count))
+            or not 1 <= float(clip_count) <= 1000
+        ):
+            excluded_malformed_count += 1
+            continue
+        class_counts[row.action] += 1
         samples.append(
             DatasetSample(
                 id=row.id,
-                target_duration_seconds=float(payload.get("target_duration_seconds", 30.0)),
-                asset_count=int(payload.get("asset_count", 1)),
+                target_duration_seconds=float(duration),
+                clip_count=int(clip_count),
                 label=row.action,
                 created_at=row.created_at.isoformat(),
             )
@@ -82,15 +117,34 @@ def build_dataset_manifest(
     total = len(samples)
     min_count = min(class_counts.values()) if total > 0 else 0
     max_count = max(class_counts.values()) if total > 0 else 0
+    class_balance_ratio = round(min_count / max_count, 3) if max_count > 0 else 0.0
 
     # Rule: at least 8 samples with at least 3 per class
     meets_threshold = total >= 8 and min_count >= 3
     is_balanced = (max_count <= min_count * 3) if min_count > 0 else (total == 0)
 
+    evaluation_limitations: list[str] = []
+    if total < RECOMMENDED_SAMPLE_COUNT:
+        evaluation_limitations.append(
+            f"Minimum 8 ratings unlocks training, but {RECOMMENDED_SAMPLE_COUNT}+ balanced ratings are recommended for reliable holdout evaluation."
+        )
+    if quarantined_legacy_count > 0:
+        evaluation_limitations.append(
+            f"{quarantined_legacy_count} legacy pacing row(s) lack explicit user-rating provenance and are quarantined from training."
+        )
+    if excluded_synthetic_count > 0:
+        evaluation_limitations.append(
+            f"{excluded_synthetic_count} synthetic or reel-derived row(s) are excluded from training."
+        )
+    if excluded_malformed_count > 0:
+        evaluation_limitations.append(
+            f"{excluded_malformed_count} malformed/out-of-range row(s) were skipped."
+        )
+
     if not meets_threshold:
         status = "needs_more_samples"
         message = (
-            f"Dataset has {total} samples (too_fast: {class_counts['too_fast']}, "
+            f"Dataset has {total} verified user samples (too_fast: {class_counts['too_fast']}, "
             f"too_slow: {class_counts['too_slow']}). Needs at least 8 samples with >= 3 per class."
         )
     elif not is_balanced:
@@ -101,11 +155,16 @@ def build_dataset_manifest(
         )
     else:
         status = "ready"
-        message = f"Dataset is ready for model training ({total} samples)."
+        message = f"Dataset is ready for model training ({total} verified user samples)."
 
     # Deterministic SHA-256 manifest hash
     raw_content = json.dumps(
-        {"total": total, "classes": class_counts, "sample_ids": [s.id for s in samples]},
+        {
+            "total": total,
+            "classes": class_counts,
+            "features": list(FEATURES),
+            "sample_ids": [s.id for s in samples],
+        },
         sort_keys=True,
     )
     checksum = hashlib.sha256(raw_content.encode("utf-8")).hexdigest()
@@ -115,10 +174,15 @@ def build_dataset_manifest(
         id=manifest_id,
         total_samples=total,
         class_distribution=class_counts,
+        class_balance_ratio=class_balance_ratio,
         is_balanced=is_balanced,
         meets_training_threshold=meets_threshold,
         validation_status=status,
         validation_message=message,
+        evaluation_limitations=evaluation_limitations,
+        quarantined_legacy_count=quarantined_legacy_count,
+        excluded_synthetic_count=excluded_synthetic_count,
+        excluded_malformed_count=excluded_malformed_count,
         samples=samples,
         checksum_sha256=checksum,
     )
@@ -136,6 +200,7 @@ def seed_sample_dataset(session: Session, count: int = 12) -> int:
             payload_json={
                 "target_duration_seconds": float(15 + i * 4),
                 "clip_count": int(6 + i * 2),
+                "_training_source": "synthetic_demo",
             },
         )
         session.add(entry)
@@ -149,6 +214,7 @@ def seed_sample_dataset(session: Session, count: int = 12) -> int:
             payload_json={
                 "target_duration_seconds": float(40 + i * 10),
                 "clip_count": int(3 + i),
+                "_training_source": "synthetic_demo",
             },
         )
         session.add(entry)
@@ -196,6 +262,7 @@ def generate_dataset_from_staged_reels(session: Session, settings: Settings) -> 
                     "target_duration_seconds": round(dur, 1),
                     "clip_count": clips,
                     "source_reel": staged_files[idx].name,
+                    "_training_source": "heuristic_from_reel",
                 },
             )
             session.add(entry)
@@ -214,6 +281,7 @@ def generate_dataset_from_staged_reels(session: Session, settings: Settings) -> 
                     payload_json={
                         "target_duration_seconds": float(18 + i * 3),
                         "clip_count": int(7 + i),
+                        "_training_source": "synthetic_demo",
                     },
                 )
             )
@@ -226,6 +294,7 @@ def generate_dataset_from_staged_reels(session: Session, settings: Settings) -> 
                     payload_json={
                         "target_duration_seconds": float(45 + i * 8),
                         "clip_count": int(4 + i),
+                        "_training_source": "synthetic_demo",
                     },
                 )
             )

@@ -73,6 +73,15 @@ export const IPC_CHANNELS = {
   trainingPacingModelPromote: 'reelforge:training-pacing-model-promote',
   trainingPacingModelRollback: 'reelforge:training-pacing-model-rollback',
   modelManagerInfo: 'reelforge:model-manager-info',
+  modelManagerImportPacingDialog:
+    'reelforge:model-manager-import-pacing-dialog',
+  modelManagerImportPacing: 'reelforge:model-manager-import-pacing',
+  modelManagerImportSemanticDialog:
+    'reelforge:model-manager-import-semantic-dialog',
+  modelManagerImportSemantic: 'reelforge:model-manager-import-semantic',
+  modelManagerActivateSemantic: 'reelforge:model-manager-activate-semantic',
+  modelManagerDeactivateSemantic: 'reelforge:model-manager-deactivate-semantic',
+  modelManagerDeleteSemantic: 'reelforge:model-manager-delete-semantic',
   storageInfo: 'reelforge:storage-info',
   storageLocationSelect: 'reelforge:storage-location-select',
   storageLocationReset: 'reelforge:storage-location-reset',
@@ -82,8 +91,6 @@ export const IPC_CHANNELS = {
   timelineSnapBeats: 'reelforge:timeline-snap-beats',
   timelineAutoCaptions: 'reelforge:timeline-auto-captions',
   trainingDatasetManifest: 'reelforge:training-dataset-manifest',
-  trainingDatasetSeed: 'reelforge:training-dataset-seed',
-  trainingDatasetFromReels: 'reelforge:training-dataset-from-reels',
   appVersion: 'reelforge:app-version',
   checkForUpdates: 'reelforge:check-for-updates',
   listReleases: 'reelforge:list-releases',
@@ -245,10 +252,32 @@ export interface TimelineGenerateResult {
     repeated_source_ranges: boolean;
   };
   interpretation?: {
+    plan_schema_version?: number;
+    selection_basis?: string;
+    theme?: string;
+    theme_modifiers?: string[];
+    subject_query?: string[];
     recognized: string[];
     not_yet_supported?: string[];
     [key: string]: unknown;
   };
+  preference_adjustment?: {
+    feedback_count: number;
+    shot_duration_factor: number;
+    trained_model_consulted?: boolean;
+    trained_model_used: boolean;
+    clip_selection_feedback_count: number;
+    color_feedback_count: number;
+    color_feedback_overridden_by_brief: boolean;
+  };
+  semantic_analysis?: {
+    used: boolean;
+    model_id: string | null;
+    model_version: string | null;
+    matched_moments: number;
+    reason: string;
+  };
+  analysis_warnings?: string[];
   validation: {
     is_valid: boolean;
     issues: Array<{ severity: string; message: string }>;
@@ -298,17 +327,26 @@ export interface InputReel {
 
 export interface TrainedModelSummary {
   model_name: string;
+  feature_names?: string[];
+  feature_schema_version?: number;
   created_at: string;
   sample_count: number;
   training_count?: number;
   evaluation_training_count?: number;
   evaluation_count?: number;
   evaluation_accuracy: number;
+  evaluation_wilson_ci_95?: [number, number] | null;
   majority_baseline_accuracy: number;
   evaluation_balanced_accuracy?: number | null;
   majority_baseline_balanced_accuracy?: number | null;
+  repeated_holdout_balanced_accuracy?: number | null;
+  recommended_sample_count?: number;
+  class_balance_ratio?: number | null;
+  evaluation_warnings?: string[];
   promotable: boolean;
   dataset_sha256: string;
+  source?: string | null;
+  sha256_verified?: boolean | null;
 }
 
 export interface TrainingModelStatus {
@@ -334,6 +372,20 @@ export interface TrainingRun {
   updated_at: string | null;
 }
 
+export interface SemanticModelInfo {
+  id: string;
+  name: string;
+  version: string;
+  license: string;
+  runtime: string;
+  model_sha256: string | null;
+  model_size_bytes: number | null;
+  label_count: number;
+  description: string;
+  integrity: string;
+  active: boolean;
+}
+
 export interface ModelManagerInfo {
   models: Array<{
     id: string;
@@ -352,6 +404,9 @@ export interface ModelManagerInfo {
     metrics: TrainedModelSummary | null;
     resource_policy: string;
   }>;
+  semantic_models?: SemanticModelInfo[];
+  active_semantic_model?: SemanticModelInfo | null;
+  runtime_downloads_enabled?: boolean;
   candidate: TrainedModelSummary | null;
   rollback_available: boolean;
   hardware: {
@@ -407,10 +462,17 @@ export interface DatasetManifest {
   created_at: string;
   total_samples: number;
   class_distribution: Record<string, number>;
+  class_balance_ratio?: number;
   is_balanced: boolean;
   meets_training_threshold: boolean;
+  recommended_sample_count?: number;
   validation_status: string;
   validation_message: string;
+  evaluation_limitations?: string[];
+  quarantined_legacy_count?: number;
+  excluded_synthetic_count?: number;
+  excluded_malformed_count?: number;
+  feature_names?: string[];
   checksum_sha256: string;
 }
 
@@ -424,6 +486,7 @@ export interface ReleaseAsset {
   browserDownloadUrl: string;
   sizeBytes: number;
   contentType: string;
+  digest?: string | null;
 }
 
 export interface AppUpdateCheckResult {
@@ -450,6 +513,7 @@ export interface ReleaseInfo {
   installerUrl: string | null;
   installerName: string | null;
   installerSize: number | null;
+  installerSha256?: string | null;
   isCurrent: boolean;
   isNewer: boolean;
 }
@@ -457,6 +521,8 @@ export interface ReleaseInfo {
 export interface InstallReleaseResult {
   success: boolean;
   message: string;
+  sha256?: string;
+  signatureStatus?: string;
 }
 
 export interface LocalReleaseBuild {
@@ -466,6 +532,8 @@ export interface LocalReleaseBuild {
   sizeBytes: number;
   modifiedAt: string;
   isCurrent: boolean;
+  sha256?: string;
+  signatureStatus?: string;
 }
 
 export interface LutInfo {

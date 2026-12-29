@@ -18,5 +18,5 @@
   2. *Preference Learning*: Heuristic Bayesian/bounded offsets derived from thumbs-up/down clip votes and pacing ratings.
   3. *Model Training*: Offline logistic preference regression evaluated against stratified holdout sets before candidate promotion.
 
-## ADR 05: Offline-First Operation with Pluggable Cloud Fallbacks
-- **Decision**: The editor must remain 100% operational offline without internet access. Local rule-based parsing and local analysis serve as the default. Local Ollama or cloud LLM adapters (OpenAI) are optional enhancements that degrade gracefully to rule-based execution when offline.
+## ADR 05: Offline-First Operation with Explicit Online Opt-In
+- **Decision**: The editor must remain operational offline without internet access. Local parsing, analysis, storage, rendering, and training are the defaults. Ollama is restricted to loopback. OpenAI parsing requires both an API key and `REELFORGE_ALLOW_CLOUD_LLM=1`; when enabled, the editing brief leaves the device. Update checks are manual, never a startup dependency.

@@ -13,7 +13,25 @@ from typing import Any, Callable
 from app.database.models import FeedbackEntry
 
 MODEL_NAME = "pacing-preference-logistic-v1"
+FEATURE_SCHEMA_VERSION = 2
 FEATURES = ("log_target_duration", "log_clip_count")
+RECOMMENDED_SAMPLE_COUNT = 30
+
+
+def extract_pacing_features(duration_seconds: float, clip_count: int | float) -> list[float]:
+    """Single source of truth for pacing features used in both training and inference."""
+    return [math.log(max(float(duration_seconds), 1.0)), math.log(max(float(clip_count), 1.0))]
+
+
+def _wilson_interval_95(successes: int, total: int) -> list[float]:
+    if total <= 0:
+        return [0.0, 0.0]
+    z = 1.959963984540054
+    p = successes / total
+    denom = 1.0 + (z * z) / total
+    center = (p + (z * z) / (2.0 * total)) / denom
+    margin = (z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * total)) / total)) / denom
+    return [round(max(0.0, center - margin), 4), round(min(1.0, center + margin), 4)]
 
 
 class TrainingError(ValueError):
@@ -32,13 +50,27 @@ def build_dataset(entries: list[FeedbackEntry]) -> tuple[list[list[float]], list
         if entry.subject != "timeline_pacing" or entry.action not in {"too_fast", "too_slow"}:
             continue
         payload = entry.payload_json or {}
+        if not isinstance(payload, dict):
+            continue
+        if payload.get("_training_source") != "user_feedback" or "source_reel" in payload:
+            continue
         duration = payload.get("target_duration_seconds")
         clip_count = payload.get("clip_count")
-        if not isinstance(duration, (int, float)) or not 0 < duration <= 900:
+        if (
+            not isinstance(duration, (int, float))
+            or isinstance(duration, bool)
+            or not math.isfinite(float(duration))
+            or not 0 < duration <= 900
+        ):
             continue
-        if not isinstance(clip_count, (int, float)) or not 1 <= clip_count <= 1000:
+        if (
+            not isinstance(clip_count, (int, float))
+            or isinstance(clip_count, bool)
+            or not math.isfinite(float(clip_count))
+            or not 1 <= clip_count <= 1000
+        ):
             continue
-        rows.append([math.log(float(duration)), math.log(float(clip_count))])
+        rows.append(extract_pacing_features(float(duration), float(clip_count)))
         labels.append(1 if entry.action == "too_fast" else 0)
         source_rows.append((entry.id, entry.action, float(duration), float(clip_count)))
     digest_payload = json.dumps(sorted(source_rows), separators=(",", ":"), ensure_ascii=True)
@@ -145,6 +177,49 @@ def train_candidate(
     # Compare against both the majority classifier and chance-level balanced
     # performance. A tie with an uninformative baseline is not promotable.
     promotable = accuracy >= majority_baseline and balanced_accuracy > 0.5
+    wilson_ci_95 = _wilson_interval_95(correct, len(test_labels))
+    class_balance_ratio = round(min(positives, negatives) / max(positives, negatives), 3)
+    evaluation_warnings: list[str] = []
+    if len(rows) < RECOMMENDED_SAMPLE_COUNT:
+        evaluation_warnings.append(
+            f"Small dataset ({len(rows)} ratings; {RECOMMENDED_SAMPLE_COUNT}+ recommended). "
+            "Treat predictions as tentative."
+        )
+    if len(test_labels) < 10:
+        evaluation_warnings.append(
+            f"Holdout has only {len(test_labels)} ratings (95% CI {int(wilson_ci_95[0]*100)}%-{int(wilson_ci_95[1]*100)}%)."
+        )
+    if class_balance_ratio < 0.5:
+        evaluation_warnings.append(
+            f"Class imbalance ({positives} too_fast vs {negatives} too_slow); collect more ratings for the smaller class."
+        )
+
+    repeated_bal_accs: list[float] = []
+    if len(rows) >= 12 and positives >= 4 and negatives >= 4:
+        for salt in ("split-a", "split-b", "split-c", "split-d", "split-e"):
+            r_train_idx: list[int] = []
+            r_test_idx: list[int] = []
+            for label in (0, 1):
+                c_idx = [i for i, val in enumerate(labels) if val == label]
+                c_idx.sort(
+                    key=lambda i: hashlib.sha256(
+                        f"{salt}:{rows[i][0]:.6f}:{rows[i][1]:.6f}:{i}".encode()
+                    ).digest()
+                )
+                hc = min(max(1, math.ceil(len(c_idx) * 0.25)), len(c_idx) - 2)
+                r_test_idx.extend(c_idx[:hc])
+                r_train_idx.extend(c_idx[hc:])
+            r_model = _fit([rows[i] for i in r_train_idx], [labels[i] for i in r_train_idx], cancelled=cancelled)
+            r_preds = [int(_predict(r_model, rows[i]) >= 0.5) for i in r_test_idx]
+            r_true = [labels[i] for i in r_test_idx]
+            r_tp = sum(p == t == 1 for p, t in zip(r_preds, r_true, strict=True))
+            r_tn = sum(p == t == 0 for p, t in zip(r_preds, r_true, strict=True))
+            r_pos = sum(r_true)
+            r_neg = len(r_true) - r_pos
+            if r_pos > 0 and r_neg > 0:
+                repeated_bal_accs.append(0.5 * (r_tp / r_pos + r_tn / r_neg))
+    repeated_mean = round(sum(repeated_bal_accs) / len(repeated_bal_accs), 4) if repeated_bal_accs else None
+
     if cancelled and cancelled():
         raise TrainingCancelled("Training was cancelled")
     if progress:
@@ -157,16 +232,23 @@ def train_candidate(
     )
     result = {
         "model_name": MODEL_NAME,
+        "feature_names": list(FEATURES),
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "dataset_sha256": digest,
         "sample_count": len(rows),
         "training_count": len(rows),
         "evaluation_training_count": len(train_rows),
-        "evaluation_count": len(test_rows),
+        "evaluation_count": len(test_labels),
         "evaluation_accuracy": accuracy,
+        "evaluation_wilson_ci_95": wilson_ci_95,
         "majority_baseline_accuracy": majority_baseline,
         "evaluation_balanced_accuracy": balanced_accuracy,
         "majority_baseline_balanced_accuracy": 0.5,
+        "repeated_holdout_balanced_accuracy": repeated_mean,
+        "recommended_sample_count": RECOMMENDED_SAMPLE_COUNT,
+        "class_balance_ratio": class_balance_ratio,
+        "evaluation_warnings": evaluation_warnings,
         "promotable": promotable,
         **final_model,
     }
@@ -213,9 +295,12 @@ def model_status(checkpoint_dir: Path) -> dict[str, Any]:
         if item is None:
             return None
         result = {key: item.get(key) for key in (
-            "model_name", "created_at", "sample_count", "training_count", "evaluation_training_count",
-            "evaluation_count", "evaluation_accuracy", "majority_baseline_accuracy",
-            "evaluation_balanced_accuracy", "majority_baseline_balanced_accuracy", "promotable", "dataset_sha256",
+            "model_name", "feature_names", "feature_schema_version", "created_at", "sample_count",
+            "training_count", "evaluation_training_count", "evaluation_count", "evaluation_accuracy",
+            "evaluation_wilson_ci_95", "majority_baseline_accuracy", "evaluation_balanced_accuracy",
+            "majority_baseline_balanced_accuracy", "repeated_holdout_balanced_accuracy",
+            "recommended_sample_count", "class_balance_ratio", "evaluation_warnings",
+            "promotable", "dataset_sha256", "source", "sha256_verified",
         )}
         # Older checkpoints lack balanced metrics; do not expose them as
         # promotable after tightening the evaluation gate.
@@ -282,5 +367,5 @@ def predict_adjustment(checkpoint_dir: Path, duration_seconds: float, clip_count
     model = read_model(checkpoint_dir / "pacing-active.json")
     if model is None:
         return None
-    probability_too_fast = _predict(model, [math.log(max(duration_seconds, 1.0)), math.log(max(clip_count, 1))])
+    probability_too_fast = _predict(model, extract_pacing_features(duration_seconds, clip_count))
     return max(0.85, min(1.15, 0.9 + probability_too_fast * 0.2))

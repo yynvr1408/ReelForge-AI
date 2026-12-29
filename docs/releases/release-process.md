@@ -9,13 +9,13 @@ ReelForge AI uses a decoupled two-repository release pipeline mirroring the arch
 
 1. **CI** (`.github/workflows/ci.yml`) runs on every push/PR to `main`/`master`: processing-service pytest, desktop typecheck/lint, and a packaging smoke test (`electron-forge package`).
 2. **Release** (`.github/workflows/release.yml`) runs when a tag matching `v*.*.*` is pushed or when manually triggered via `workflow_dispatch`. It packages the self-contained app (freezing the Python service via PyInstaller) and publishes the Windows Squirrel installer and release assets directly to `yynvr1408/reelforge-ai-releases` using `@electron-forge/publisher-github`.
-3. **In-App Updates Tab & Installer Download**:
-   - The desktop app contains an **Updates** tab (`/updates`) querying the dedicated releases repository (`yynvr1408/reelforge-ai-releases`).
-   - Users can see their current version, check for the latest release, view release notes, and click **Download & Install Now** (downloads the latest setup `.exe`, runs it, and restarts the app).
-   - A complete **Published Release History** list allows one-click switching or rolling back to any previously published release version.
-4. **Automatic Background Updates**:
-   - `apps/desktop/src/main/index.ts` initializes `updateElectronApp({ repo: 'yynvr1408/reelforge-ai-releases' })` on startup and every hour.
-   - Electron's update proxy reads from `yynvr1408/reelforge-ai-releases`'s Squirrel manifests (`RELEASES`, `*.nupkg`) to apply seamless delta updates.
+3. **In-App Updates Tab & Installer Verification**:
+   - The desktop app contains an **Updates** tab (`/updates`) that works offline by scanning local installer directories (`releases/` and local build output).
+   - Online update checks are strictly manual (**Check online for updates**); nothing polls GitHub on startup or when the page opens.
+   - Downloaded and local installers are verified for SHA-256 digest (when a digest is published in release metadata) and checked via Windows Authenticode (`Get-AuthenticodeSignature`). Tampered or untrusted signatures (`HashMismatch`, `NotTrusted`) are blocked before launch.
+   - The **Version History & Rollback** table lists local and manually fetched releases for one-click rollback.
+4. **No Background Auto-Update Polling**:
+   - Automatic background update polling (`update-electron-app`) has been removed so the installed app makes zero network requests unless the user explicitly checks online.
 
 ## One-Time Setup: Dedicated Release Repo & Token
 

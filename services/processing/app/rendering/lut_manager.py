@@ -90,61 +90,103 @@ def seed_default_luts(luts_dir: Path) -> None:
             lut_file.write_text(content.strip() + "\n", encoding="utf-8")
 
 
+MAX_LUT_FILE_BYTES = 25 * 1024 * 1024  # 25 MB
+
+
 def validate_cube_file(path: Path) -> bool:
-    if not path.is_file() or path.suffix.lower() != ".cube":
+    if not path.is_file() or path.is_symlink() or path.suffix.lower() != ".cube":
         return False
     try:
+        if path.stat().st_size == 0 or path.stat().st_size > MAX_LUT_FILE_BYTES:
+            return False
+        has_size_header = False
+        has_numeric_row = False
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            lines = [f.readline().strip() for _ in range(30)]
-        for line in lines:
-            if "LUT_3D_SIZE" in line or "LUT_1D_SIZE" in line:
-                return True
-        return True
-    except Exception:
+            for _ in range(200):
+                raw_line = f.readline()
+                if not raw_line:
+                    break
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                upper = line.upper()
+                if upper.startswith("LUT_3D_SIZE"):
+                    parts = line.split()
+                    if len(parts) == 2 and parts[1].isdigit() and 2 <= int(parts[1]) <= 129:
+                        has_size_header = True
+                elif upper.startswith("LUT_1D_SIZE"):
+                    parts = line.split()
+                    if len(parts) == 2 and parts[1].isdigit() and 2 <= int(parts[1]) <= 65536:
+                        has_size_header = True
+                elif re.match(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s+[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s+[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$", line):
+                    has_numeric_row = True
+                    if has_size_header:
+                        break
+        return has_size_header and has_numeric_row
+    except OSError:
         return False
+
+
+def _lut_info_for_file(file: Path) -> LutInfo:
+    title = file.stem.replace("_", " ").title()
+    try:
+        with open(file, "r", encoding="utf-8", errors="ignore") as f:
+            for _ in range(15):
+                line = f.readline()
+                if not line:
+                    break
+                if line.upper().startswith("TITLE"):
+                    match = re.search(r'"([^"]+)"', line)
+                    if match:
+                        title = match.group(1)
+                        break
+    except OSError:
+        pass
+    return LutInfo(
+        id=file.stem,
+        name=title,
+        filename=file.name,
+        path=str(file.resolve()),
+        size_bytes=file.stat().st_size,
+        is_builtin=file.name in DEFAULT_LUTS,
+    )
 
 
 def list_luts(luts_dir: Path) -> list[LutInfo]:
     seed_default_luts(luts_dir)
     results = []
     for file in sorted(luts_dir.glob("*.cube")):
-        title = file.stem.replace("_", " ").title()
-        try:
-            with open(file, "r", encoding="utf-8", errors="ignore") as f:
-                for _ in range(15):
-                    line = f.readline()
-                    if line.upper().startswith("TITLE"):
-                        match = re.search(r'"([^"]+)"', line)
-                        if match:
-                            title = match.group(1)
-                            break
-        except Exception:
-            pass
-
-        results.append(
-            LutInfo(
-                id=file.stem,
-                name=title,
-                filename=file.name,
-                path=str(file.resolve()),
-                size_bytes=file.stat().st_size,
-                is_builtin=file.name in DEFAULT_LUTS,
-            )
-        )
+        if not file.is_file() or file.is_symlink():
+            continue
+        results.append(_lut_info_for_file(file))
     return results
 
 
-def import_lut(source_path: Path, luts_dir: Path) -> LutInfo:
-    if not source_path.exists():
-        raise FileNotFoundError(f"Source LUT file not found: {source_path}")
-    if source_path.suffix.lower() != ".cube":
+def _safe_lut_filename(name: str) -> str:
+    base = Path(name).name
+    sanitized = re.sub(r"[^A-Za-z0-9._-]", "_", base)
+    if not sanitized.lower().endswith(".cube"):
         raise ValueError("Only .cube format 3D LUT files are supported")
-    if not validate_cube_file(source_path):
-        raise ValueError("Invalid .cube LUT file structure")
+    if sanitized in {".cube", "._.cube"} or sanitized.startswith("."):
+        raise ValueError("Invalid LUT filename")
+    return sanitized
+
+
+def import_lut(source_path: Path, luts_dir: Path) -> LutInfo:
+    resolved_source = source_path.resolve()
+    if not resolved_source.exists() or not resolved_source.is_file():
+        raise FileNotFoundError(f"Source LUT file not found: {source_path}")
+    if resolved_source.suffix.lower() != ".cube":
+        raise ValueError("Only .cube format 3D LUT files are supported")
+    if not validate_cube_file(resolved_source):
+        raise ValueError("Invalid .cube LUT file structure (missing valid LUT size header or RGB entries, or exceeds 25 MB)")
 
     luts_dir.mkdir(parents=True, exist_ok=True)
-    destination = luts_dir / source_path.name
-    if source_path.resolve() != destination.resolve():
-        shutil.copy2(source_path, destination)
+    safe_name = _safe_lut_filename(resolved_source.name)
+    destination = (luts_dir / safe_name).resolve()
+    if destination.parent != luts_dir.resolve():
+        raise ValueError("LUT destination path escapes LUT storage directory")
+    if resolved_source != destination:
+        shutil.copy2(resolved_source, destination)
 
-    return list_luts(luts_dir)[0]  # will be in the list
+    return _lut_info_for_file(destination)

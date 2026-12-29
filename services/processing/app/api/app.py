@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import feedback, health, luts, media, model_manager, projects, reference, render, storage, style_profiles, timeline, training
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
-from app.database.models import ReferenceAnalysisJob, ReferenceVideo, TrainingJob
+from app.database.models import ReferenceAnalysisJob, ReferenceVideo, RenderJob, TrainingJob
 from app.database.session import init_database, session_scope
 
 logger = get_logger("app")
@@ -47,6 +47,18 @@ def _recover_interrupted_analysis_jobs() -> None:
             job.stage = "failed"
             job.error_message = "Training was interrupted when the processing service stopped"
         if interrupted_training:
+            session.commit()
+
+        interrupted_renders = (
+            session.query(RenderJob)
+            .filter(RenderJob.status.in_(["queued", "running"]))
+            .all()
+        )
+        for job in interrupted_renders:
+            job.status = "failed"
+            job.stage = "failed"
+            job.error_message = "Render was interrupted when the processing service stopped"
+        if interrupted_renders:
             session.commit()
 
 

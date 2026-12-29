@@ -7,11 +7,14 @@ never interprets free-form instructions or model output directly.
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 TIMELINE_SCHEMA_VERSION = 1
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
 class ColorAdjustment(BaseModel):
@@ -40,6 +43,13 @@ class TextOverlay(BaseModel):
     font_size: int = Field(default=0, ge=0, le=120)
     font_color: str = "#FFFFFF"
 
+    @field_validator("font_color")
+    @classmethod
+    def valid_hex_color(cls, value: str) -> str:
+        if not _HEX_COLOR_RE.match(value):
+            raise ValueError("font_color must be a 6-digit hex color like #FFFFFF")
+        return value.upper()
+
     @field_validator("text")
     @classmethod
     def nonblank_text(cls, value: str) -> str:
@@ -58,9 +68,16 @@ class TextOverlay(BaseModel):
 
 
 class AudioAdjustment(BaseModel):
-    gain_db: float = 0.0
-    fade_in_seconds: float = 0.0
-    fade_out_seconds: float = 0.0
+    gain_db: float = Field(default=0.0, ge=-60.0, le=24.0)
+    fade_in_seconds: float = Field(default=0.0, ge=0.0, le=10.0)
+    fade_out_seconds: float = Field(default=0.0, ge=0.0, le=10.0)
+
+
+class SemanticMatch(BaseModel):
+    label: str = Field(min_length=1, max_length=100)
+    confidence: float = Field(ge=0.0, le=1.0)
+    model_id: str | None = Field(default=None, max_length=100)
+    model_version: str | None = Field(default=None, max_length=50)
 
 
 class Clip(BaseModel):
@@ -69,7 +86,7 @@ class Clip(BaseModel):
     source_in_seconds: float = Field(ge=0)
     source_out_seconds: float = Field(gt=0)
     timeline_position_seconds: float = Field(ge=0)
-    playback_speed: float = Field(default=1.0, gt=0)
+    playback_speed: float = Field(default=1.0, ge=0.25, le=4.0)
     stabilize: bool = False
     reframe_x: float = Field(default=0.5, ge=0, le=1)
     reframe_y: float = Field(default=0.5, ge=0, le=1)
@@ -89,6 +106,13 @@ class Clip(BaseModel):
     transition_duration_seconds: float = Field(default=0.0, ge=0.0, le=10.0)
     quality_score: float | None = Field(default=None, ge=0, le=1)
     selection_reason: str | None = Field(default=None, max_length=500)
+    selection_basis: Literal[
+        "technical_heuristics",
+        "local_semantic_model+technical_heuristics",
+        "user_manual",
+    ] = "technical_heuristics"
+    semantic_matches: list[SemanticMatch] = Field(default_factory=list)
+    user_review_status: Literal["unreviewed", "approved", "flagged"] = "unreviewed"
 
     @field_validator("source_out_seconds")
     @classmethod

@@ -7,7 +7,6 @@ import {
   BrainCircuit,
   RotateCcw,
   CircleStop,
-  Sparkles,
   ExternalLink,
   Film,
   CheckCircle2,
@@ -173,53 +172,11 @@ export function TrainingStudioPage() {
     await refresh();
   }
 
-  async function handleSeedDataset() {
-    setError(null);
-    try {
-      const updatedManifest = await window.reelforge.seedTrainingDataset();
-      setManifest(updatedManifest);
-      setSuccessMessage(
-        'Seeded balanced feedback samples! Dataset is now ready for training.',
-      );
-      setTimeout(() => setSuccessMessage(null), 4000);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not seed dataset');
-    }
-  }
-
-  async function handleGenerateFromReels() {
-    setError(null);
-    try {
-      const updatedManifest =
-        await window.reelforge.generateTrainingDatasetFromReels();
-      setManifest(updatedManifest);
-      setSuccessMessage(
-        'Generated training samples from staged reels! Dataset is now ready for training.',
-      );
-      setTimeout(() => setSuccessMessage(null), 4000);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not generate dataset from reels',
-      );
-    }
-  }
-
   async function runModelAction(action: 'train' | 'promote' | 'rollback') {
     setError(null);
     if (action === 'train') setStartingTraining(true);
     try {
       if (action === 'train') {
-        // If manifest doesn't meet threshold, auto-prepare dataset first so training succeeds!
-        if (manifest && !manifest.meets_training_threshold) {
-          if (reels.length > 0) {
-            await window.reelforge.generateTrainingDatasetFromReels();
-          } else {
-            await window.reelforge.seedTrainingDataset();
-          }
-          setManifest(await window.reelforge.getDatasetManifest());
-        }
         setTrainingRun(await window.reelforge.trainPacingPreferenceModel());
       } else {
         const updated =
@@ -288,7 +245,7 @@ export function TrainingStudioPage() {
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-neutral-100">
-              Training Input Reels ({reels.length})
+              Reference Reels ({reels.length})
             </h3>
             {inputDir && (
               <p
@@ -324,7 +281,7 @@ export function TrainingStudioPage() {
               onClick={() => void handleAddReelsFiles()}
               disabled={importing}
               className="flex items-center gap-1.5 rounded-md bg-orange-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-orange-600 disabled:opacity-50"
-              title="Add video files to stage for training"
+              title="Store local reference videos"
             >
               <Upload size={13} /> {importing ? 'Adding…' : 'Add reels'}
             </button>
@@ -333,12 +290,13 @@ export function TrainingStudioPage() {
 
         <p className="mb-3 text-xs text-neutral-400">
           Reels placed here (via the buttons above, or dragged directly into
-          this window) are staged as training source reels.
+          this window) are stored locally as references. They do not create
+          training labels.
         </p>
 
         {isDragging ? (
           <div className="flex h-24 items-center justify-center rounded-lg border-2 border-dashed border-orange-500 bg-orange-500/10 text-xs font-medium text-orange-300">
-            Drop video reels here to stage for training
+            Drop reference videos here
           </div>
         ) : reels.length === 0 ? (
           <div className="rounded-lg border border-dashed border-white/10 bg-white/[0.02] p-5 text-center text-xs text-neutral-500">
@@ -400,9 +358,9 @@ export function TrainingStudioPage() {
           </h3>
         </div>
         <p className="mb-4 text-xs text-neutral-400">
-          Train a local machine-learning logistic regression model from pacing
-          feedback and staged reels. It optimizes edit proposals without
-          altering original pixels.
+          Train a local pacing preference model from your explicit Too Fast and
+          Too Slow timeline ratings. Staged video files never become labels on
+          their own, and no synthetic examples are added automatically.
         </p>
 
         {manifest && (
@@ -422,34 +380,34 @@ export function TrainingStudioPage() {
               </span>
             </div>
             <div className="mt-1.5 text-xs text-neutral-300">
-              {manifest.total_samples} samples (too fast:{' '}
+              {manifest.total_samples} verified user samples (too fast:{' '}
               {manifest.class_distribution['too_fast'] ?? 0}, too slow:{' '}
               {manifest.class_distribution['too_slow'] ?? 0})
             </div>
+            {manifest.quarantined_legacy_count ||
+            manifest.excluded_synthetic_count ||
+            manifest.excluded_malformed_count ? (
+              <p className="mt-1 text-[11px] text-amber-300/90">
+                Excluded from training: {manifest.quarantined_legacy_count ?? 0}{' '}
+                unverified legacy · {manifest.excluded_synthetic_count ?? 0}{' '}
+                synthetic/reel · {manifest.excluded_malformed_count ?? 0}{' '}
+                malformed
+              </p>
+            ) : null}
             <p className="mt-1 text-[11px] text-neutral-400">
               {manifest.validation_message}
             </p>
+            {manifest.evaluation_limitations?.map((note) => (
+              <p key={note} className="mt-1 text-[11px] text-neutral-500">
+                • {note}
+              </p>
+            ))}
 
-            {/* Quick Dataset Generation / Seeding Actions */}
             {!manifest.meets_training_threshold && (
-              <div className="mt-3 flex flex-wrap gap-2 border-t border-white/10 pt-3">
-                {reels.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleGenerateFromReels()}
-                    className="flex items-center gap-1.5 rounded-md bg-orange-500/20 px-2.5 py-1 text-xs font-medium text-orange-300 hover:bg-orange-500/30"
-                  >
-                    <Sparkles size={12} /> Synthesize from staged reels
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleSeedDataset()}
-                  className="flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-neutral-300 hover:bg-white/10"
-                >
-                  <Sparkles size={12} /> Seed sample feedback dataset (12
-                  samples)
-                </button>
+              <div className="mt-3 border-t border-white/10 pt-3 text-[11px] text-neutral-400">
+                Rate generated timelines in the Editor until you have at least 8
+                valid ratings, including 3 Too Fast and 3 Too Slow. Staged reels
+                are files only; they do not create labels.
               </div>
             )}
           </div>
@@ -504,7 +462,7 @@ export function TrainingStudioPage() {
         <div className="flex flex-wrap gap-2.5">
           <button
             type="button"
-            disabled={training}
+            disabled={training || !manifest?.meets_training_threshold}
             onClick={() => void runModelAction('train')}
             className="flex items-center gap-1.5 rounded-md bg-orange-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
           >
@@ -574,6 +532,20 @@ function ModelCard({
             {model.evaluation_balanced_accuracy != null &&
               ` · ${Math.round(model.evaluation_balanced_accuracy * 100)}% balanced acc`}
           </p>
+          {model.evaluation_wilson_ci_95 && (
+            <p className="text-[11px] text-neutral-500">
+              95% CI: {Math.round(model.evaluation_wilson_ci_95[0] * 100)}%–
+              {Math.round(model.evaluation_wilson_ci_95[1] * 100)}%
+              {model.repeated_holdout_balanced_accuracy != null
+                ? ` · Repeated holdout balanced acc: ${Math.round(model.repeated_holdout_balanced_accuracy * 100)}%`
+                : ''}
+            </p>
+          )}
+          {model.evaluation_warnings?.map((warning) => (
+            <p key={warning} className="text-[11px] text-amber-300/90">
+              {warning}
+            </p>
+          ))}
         </div>
       ) : (
         <p className="mt-1.5 text-xs text-neutral-500">None active yet</p>

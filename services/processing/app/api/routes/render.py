@@ -11,8 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.database.models import MediaAsset, Project, RenderJob
 from app.database.session import get_session, session_scope
-from app.jobs.manager import get_job_manager
-from app.jobs.manager import JobHandle
+from app.jobs.manager import JobHandle, JobQueueFullError, get_job_manager
 from app.rendering.ffmpeg_renderer import RenderCancelled, RenderProgress, render_timeline
 from app.rendering.output_validator import validate_render_output
 from app.rendering.quality_analysis import analyze_render_quality
@@ -101,6 +100,7 @@ def _run_render_job(job_id: str, settings: Settings, timeline: Timeline, media_p
             on_progress=on_progress,
             cancelled=handle.cancelled,
             media_has_audio=media_has_audio,
+            allowed_lut_dir=settings.luts_dir,
         )
         with session_scope() as session:
             job = session.get(RenderJob, job_id)
@@ -192,10 +192,15 @@ def start_render(
         session.commit()
         raise HTTPException(status_code=422, detail="Invalid output path") from exc
 
-    get_job_manager().submit(
-        job.id,
-        lambda handle: _run_render_job(job.id, settings, timeline, media_paths, media_has_audio, output_path, handle),
-    )
+    try:
+        get_job_manager().submit(
+            job.id,
+            lambda handle: _run_render_job(job.id, settings, timeline, media_paths, media_has_audio, output_path, handle),
+        )
+    except JobQueueFullError as exc:
+        session.delete(job)
+        session.commit()
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     return job
 

@@ -1,13 +1,4 @@
-"""Training input staging.
-
-This only covers getting reels onto disk in a folder the user can see
-and manage directly in Explorer, and listing what's there. It is
-deliberately scoped short of the actual Training Studio (dataset
-manifests, task/model selection, resource checks, checkpoints,
-evaluation, promotion) described in the product spec's Phase 9 — that
-remains future work, tracked in docs/development/known-limitations.md.
-Nothing here trains a model.
-"""
+"""Local reel staging and explicitly labeled pacing preference training."""
 
 from __future__ import annotations
 
@@ -33,7 +24,6 @@ from app.training.dataset import (
 from app.training.pacing_model import (
     TrainingCancelled,
     TrainingError,
-    build_dataset,
     model_status,
     promote_candidate,
     rollback_model,
@@ -209,20 +199,6 @@ def start_pacing_training(
                     .limit(10000)
                     .all()
                 )
-                rows, labels, _ = build_dataset(entries)
-                positives = sum(labels)
-                negatives = len(labels) - positives
-                if len(rows) < 8 or positives < 3 or negatives < 3:
-                    # Automatically synthesize/seed dataset from staged reels or sample feedback
-                    generate_dataset_from_staged_reels(worker_session, settings)
-                    entries = (
-                        worker_session.query(FeedbackEntry)
-                        .filter(FeedbackEntry.subject == "timeline_pacing")
-                        .order_by(FeedbackEntry.created_at.asc())
-                        .limit(10000)
-                        .all()
-                    )
-
             def report(stage: str, progress: float) -> None:
                 _set_training_job(job_id, stage=stage, progress=progress)
 
@@ -308,7 +284,7 @@ def get_dataset_manifest(
 
 @router.post("/dataset/seed", response_model=DatasetManifest)
 def seed_training_dataset(session: Session = Depends(get_session)) -> DatasetManifest:
-    """Seed synthetic balanced feedback entries to immediately unlock model training."""
+    """Create demo-only examples that are excluded from model training."""
     seed_sample_dataset(session, count=12)
     return build_dataset_manifest(session)
 
@@ -318,7 +294,7 @@ def generate_training_dataset_from_reels(
     settings: Settings = Depends(get_settings),
     session: Session = Depends(get_session),
 ) -> DatasetManifest:
-    """Analyze staged training reels and generate/augment balanced feedback entries."""
+    """Create heuristic demo examples from reels, excluded from model training."""
     generate_dataset_from_staged_reels(session, settings)
     return build_dataset_manifest(session)
 

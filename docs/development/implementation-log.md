@@ -1,5 +1,16 @@
 # Implementation log
 
+## 2026-12-29 — Offline operation, theme recipes, and training data corrections
+
+- Removed automatic update checks at app startup and Updates page open. Online release checks and downloads now happen only after the user asks; installer URLs are restricted to HTTPS GitHub release hosts and update requests have timeouts.
+- Kept cloud brief parsing unavailable unless both an API key and `REELFORGE_ALLOW_CLOUD_LLM=1` are configured. Local Ollama probes and requests are restricted to loopback.
+- Expanded the deterministic offline brief parser with bounded theme recipes and explicit shot-length parsing. Theme presets set pacing, color, and available audio/motion priorities. They do not identify objects or actions in footage.
+- Corrected pacing feedback to store generated timeline duration. Marked generated demo and reel-derived heuristic examples so the model and dataset manifest exclude them. Unmarked legacy ratings are also excluded and surfaced in Settings for re-rating. Removed synthetic dataset actions from the renderer and stopped training from auto-generating labels.
+- Corrected model inference to use estimated timeline clip count rather than imported file count, and apply a promoted model when no direct pacing rating override is present.
+- Added a deadline to local processing-service requests and fixed shutdown escalation to check actual process exit rather than the ChildProcess `killed` flag.
+- Updated the offline, training, architecture, feature, and roadmap docs to describe the current local behavior and its semantic-selection limit.
+- Verification: tests and desktop checks were not run in this change.
+
 ## 2026-11-13 — v1.0.0 Production Release: Updates UI Overhaul, Rollback Engine, and Local Builds Management
 
 - **Clean Updates Experience**: Streamlined the `UpdatesPage` interface, stripping internal repository architecture details and technical deployment manifests in favor of a clean consumer interface with live version status, release highlights, and seamless update detection.

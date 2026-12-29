@@ -241,8 +241,10 @@ def import_reference_batch(
             for c in path.rglob("*"):
                 if c.is_file() and not c.is_symlink() and c.suffix.lower() in video_exts:
                     candidates.append(c)
-        elif path.is_file() and path.suffix.lower() in video_exts:
+        elif path.is_file() and not path.is_symlink() and path.suffix.lower() in video_exts:
             candidates.append(path)
+        if len(candidates) > 1000:
+            raise HTTPException(status_code=413, detail="Batch reference import is limited to 1000 files per request")
 
     imported_refs: list[ReferenceVideo] = []
     for candidate in sorted(dict.fromkeys(candidates)):

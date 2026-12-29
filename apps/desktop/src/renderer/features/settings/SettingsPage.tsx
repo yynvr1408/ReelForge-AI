@@ -386,6 +386,17 @@ export function SettingsPage() {
           Stored locally. Your pacing ratings guide the local preference
           learning model.
         </p>
+        {feedback.some(
+          (entry) =>
+            entry.subject === 'timeline_pacing' &&
+            entry.payload_json?._training_source !== 'user_feedback',
+        ) && (
+          <p className="mb-3 rounded-md border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-200">
+            Older pacing entries without a user-rating source marker are kept
+            here but excluded from training. Rate timelines again to add
+            verified examples.
+          </p>
+        )}
         {feedback.length === 0 ? (
           <p className="text-xs text-neutral-500">
             No feedback entries stored yet.
@@ -403,6 +414,19 @@ export function SettingsPage() {
                   </span>
                   <span className="text-neutral-500">·</span>
                   <span className="text-neutral-400">{entry.subject}</span>
+                  {entry.subject === 'timeline_pacing' && (
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] ${
+                        entry.payload_json?._training_source === 'user_feedback'
+                          ? 'bg-emerald-500/10 text-emerald-300'
+                          : 'bg-amber-500/10 text-amber-300'
+                      }`}
+                    >
+                      {entry.payload_json?._training_source === 'user_feedback'
+                        ? 'verified rating'
+                        : 'unverified · excluded'}
+                    </span>
+                  )}
                   <span className="text-neutral-500">·</span>
                   <span className="text-neutral-500">
                     {new Date(entry.created_at).toLocaleTimeString([], {

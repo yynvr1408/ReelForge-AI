@@ -8,9 +8,13 @@ the desktop app owns where user data lives.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigurationError(RuntimeError):
@@ -35,15 +39,33 @@ def _load_storage_overrides(data_dir: Path) -> dict[str, str]:
                 data = json.load(f)
                 if isinstance(data, dict):
                     return {k: str(v) for k, v in data.items() if isinstance(v, str)}
-        except Exception:
-            pass
+        except Exception as exc:
+            # Preserve the unreadable file for recovery instead of silently overwriting it.
+            logger.warning("Corrupt %s detected (%s); backing up and falling back to defaults", path, exc)
+            try:
+                backup = path.with_suffix(".json.corrupt")
+                os.replace(path, backup)
+            except OSError:
+                pass
     return {}
 
 
 def _save_storage_overrides(data_dir: Path, overrides: dict[str, str]) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
     path = data_dir / STORAGE_SETTINGS_FILENAME
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(overrides, f, indent=2)
+    fd, tmp_name = tempfile.mkstemp(prefix=".storage_settings-", suffix=".tmp", dir=data_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(overrides, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 @dataclass(frozen=True)
@@ -101,6 +123,14 @@ class Settings:
         return self.custom_checkpoints_dir or (self.training_dir / "checkpoints")
 
     @property
+    def models_dir(self) -> Path:
+        return self.data_dir / "models"
+
+    @property
+    def semantic_models_dir(self) -> Path:
+        return self.models_dir / "semantic"
+
+    @property
     def luts_dir(self) -> Path:
         return self.data_dir / "luts"
 
@@ -131,6 +161,8 @@ class Settings:
             self.thumbnails_dir,
             self.training_input_dir,
             self.checkpoints_dir,
+            self.models_dir,
+            self.semantic_models_dir,
             self.luts_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)

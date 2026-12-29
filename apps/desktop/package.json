@@ -1,7 +1,7 @@
 {
   "name": "reelforge-ai-desktop",
   "productName": "ReelForge AI",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "AI-assisted desktop video editor with reference-video style learning.",
   "keywords": [],
@@ -59,7 +59,6 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.3",
-    "update-electron-app": "^3.3.0",
     "zustand": "^5.0.16"
   }
 }

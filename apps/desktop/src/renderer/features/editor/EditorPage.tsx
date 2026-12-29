@@ -168,6 +168,17 @@ type EditableClip = {
     fade_out_seconds: number;
   };
   selection_reason?: string | null;
+  selection_basis?:
+    | 'technical_heuristics'
+    | 'local_semantic_model+technical_heuristics'
+    | 'user_manual';
+  semantic_matches?: Array<{
+    label: string;
+    confidence: number;
+    model_id?: string | null;
+    model_version?: string | null;
+  }>;
+  user_review_status?: 'unreviewed' | 'approved' | 'flagged';
   quality_score?: number | null;
   [key: string]: unknown;
 };
@@ -445,7 +456,7 @@ export function EditorPage() {
     }
   }
 
-  async function handleGenerate() {
+  async function handleGenerate(briefOverride?: string) {
     if (media.filter((asset) => asset.kind === 'video').length === 0) return;
     setBusy('generating');
     setError(null);
@@ -455,7 +466,7 @@ export function EditorPage() {
         activeProjectId || undefined,
         selectedProfileId || undefined,
         targetDuration ? Number(targetDuration) : undefined,
-        editingBrief || undefined,
+        (briefOverride ?? editingBrief) || undefined,
         {
           width: EXPORT_PRESETS[exportPreset].width,
           height: EXPORT_PRESETS[exportPreset].height,
@@ -511,9 +522,9 @@ export function EditorPage() {
         action,
         data: {
           clip_count: clips.length,
-          target_duration_seconds: targetDuration
-            ? Number(targetDuration)
-            : null,
+          target_duration_seconds:
+            generated.planning?.actual_duration_seconds ??
+            (targetDuration ? Number(targetDuration) : 30),
         },
       });
       setError(null);
@@ -963,6 +974,21 @@ export function EditorPage() {
     const track = timeline?.tracks.find((item) => item.kind === 'video');
     if (!timeline || !track) return;
     track.clips = track.clips.filter((item) => item.id !== clipId);
+    commitTimeline(timeline);
+  }
+
+  function setClipReviewStatus(
+    clipId: string,
+    reviewStatus: 'unreviewed' | 'approved' | 'flagged',
+  ) {
+    const timeline = structuredClone(generated?.timeline) as
+      | EditableTimeline
+      | undefined;
+    const clip = timeline?.tracks
+      .find((item) => item.kind === 'video')
+      ?.clips.find((item) => item.id === clipId);
+    if (!timeline || !clip) return;
+    clip.user_review_status = reviewStatus;
     commitTimeline(timeline);
   }
 
@@ -1583,7 +1609,7 @@ export function EditorPage() {
             <input
               value={editingBrief}
               onChange={(event) => setEditingBrief(event.target.value)}
-              placeholder="e.g. 30 seconds, vertical, fast cuts, keep original colors"
+              placeholder="e.g. cinematic travel, 30 seconds, vertical, preserve original colors"
               className="mt-1 w-full rounded-md border border-white/10 bg-neutral-900 px-3 py-2 text-sm text-neutral-100 placeholder:text-neutral-500"
             />
           </label>
@@ -1591,7 +1617,7 @@ export function EditorPage() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleGenerate}
+                onClick={() => void handleGenerate()}
                 disabled={
                   busy === 'generating' ||
                   media.filter((asset) => asset.kind === 'video').length === 0
@@ -1623,14 +1649,22 @@ export function EditorPage() {
                     key={idx}
                     type="button"
                     onClick={() => {
-                      if (alt.shot_duration_seconds)
-                        setTargetDuration(
-                          String(alt.target_duration_seconds || targetDuration),
-                        );
-                      setEditingBrief(
-                        `${editingBrief} · ${alt.name.toLowerCase()} (${alt.shot_duration_seconds}s pacing)`,
-                      );
-                      void handleGenerate();
+                      const directives = [
+                        alt.shot_duration_seconds
+                          ? `${alt.shot_duration_seconds}-second shots`
+                          : '',
+                        alt.audio_priority === 'rhythmic_activity'
+                          ? 'prioritize music'
+                          : alt.audio_priority === 'speech_like_activity'
+                            ? 'prioritize speech'
+                            : '',
+                        alt.avoid_shake_candidates ? 'avoid shaky footage' : '',
+                      ].filter(Boolean);
+                      const nextBrief = [editingBrief, ...directives]
+                        .filter(Boolean)
+                        .join(', ');
+                      setEditingBrief(nextBrief);
+                      void handleGenerate(nextBrief);
                     }}
                     className="flex flex-col items-start rounded border border-white/10 bg-neutral-900 p-2 text-left hover:border-orange-500/50"
                   >
@@ -2195,16 +2229,36 @@ export function EditorPage() {
                 className="flex flex-col gap-2 rounded bg-white/5 px-3 py-2"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-neutral-200">
-                    Clip {i + 1} ·{' '}
-                    {media
-                      .find((asset) => asset.id === clip.source_media_id)
-                      ?.original_path.split(/[\\/]/)
-                      .pop() ?? 'Source video'}
-                    {clip.selection_reason ? ` · ${clip.selection_reason}` : ''}
-                    {typeof clip.quality_score === 'number'
-                      ? ` · score ${clip.quality_score.toFixed(2)}`
-                      : ''}
+                  <span className="flex flex-wrap items-center gap-1.5 text-neutral-200">
+                    <span>
+                      Clip {i + 1} ·{' '}
+                      {media
+                        .find((asset) => asset.id === clip.source_media_id)
+                        ?.original_path.split(/[\\/]/)
+                        .pop() ?? 'Source video'}
+                      {clip.selection_reason
+                        ? ` · ${clip.selection_reason}`
+                        : ''}
+                      {typeof clip.quality_score === 'number'
+                        ? ` · score ${clip.quality_score.toFixed(2)}`
+                        : ''}
+                    </span>
+                    {clip.semantic_matches?.length > 0 && (
+                      <span className="rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-cyan-200">
+                        {clip.semantic_matches[0].label}{' '}
+                        {Math.round(clip.semantic_matches[0].confidence * 100)}%
+                      </span>
+                    )}
+                    {clip.user_review_status === 'approved' && (
+                      <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                        Approved
+                      </span>
+                    )}
+                    {clip.user_review_status === 'flagged' && (
+                      <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300">
+                        Flagged mismatch
+                      </span>
+                    )}
                   </span>
                   <span>
                     Timeline {clip.timeline_position_seconds?.toFixed(2)}s ·{' '}
@@ -2214,6 +2268,46 @@ export function EditorPage() {
                     s source
                   </span>
                   <span className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      title="Mark clip match as verified"
+                      aria-label={`Approve clip ${i + 1}`}
+                      onClick={() =>
+                        setClipReviewStatus(
+                          clip.id,
+                          clip.user_review_status === 'approved'
+                            ? 'unreviewed'
+                            : 'approved',
+                        )
+                      }
+                      className={`rounded px-1.5 py-0.5 text-[10px] border ${
+                        clip.user_review_status === 'approved'
+                          ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-200'
+                          : 'border-white/10 text-neutral-400 hover:text-emerald-300'
+                      }`}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      title="Flag this clip as a mismatch for review"
+                      aria-label={`Flag mismatch for clip ${i + 1}`}
+                      onClick={() =>
+                        setClipReviewStatus(
+                          clip.id,
+                          clip.user_review_status === 'flagged'
+                            ? 'unreviewed'
+                            : 'flagged',
+                        )
+                      }
+                      className={`rounded px-1.5 py-0.5 text-[10px] border ${
+                        clip.user_review_status === 'flagged'
+                          ? 'border-amber-500/40 bg-amber-500/20 text-amber-200'
+                          : 'border-white/10 text-neutral-400 hover:text-amber-300'
+                      }`}
+                    >
+                      Flag
+                    </button>
                     <button
                       type="button"
                       title="Prefer this source in future edit suggestions"
@@ -2632,17 +2726,59 @@ export function EditorPage() {
             ))}
           </ol>
           {generated.interpretation && (
-            <div className="mt-2 space-y-1 text-xs text-neutral-500">
+            <div className="mt-3 space-y-1.5 rounded-md border border-white/10 bg-neutral-900/60 p-3 text-xs text-neutral-400">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-neutral-200">
+                  Explainable plan summary
+                </span>
+                <span
+                  className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                    generated.semantic_analysis?.used
+                      ? 'border border-cyan-500/30 bg-cyan-500/10 text-cyan-200'
+                      : 'border border-white/10 bg-white/5 text-neutral-300'
+                  }`}
+                >
+                  {generated.semantic_analysis?.used
+                    ? `Local semantic model (${generated.semantic_analysis.model_id}) + heuristics`
+                    : 'Technical heuristics only (no semantic subject model used)'}
+                </span>
+              </div>
               <p>
                 Understood:{' '}
                 {generated.interpretation.recognized.length
                   ? generated.interpretation.recognized.join(' · ')
                   : 'No supported constraints found; default settings were used.'}
               </p>
+              {generated.preference_adjustment && (
+                <p className="text-[11px] text-neutral-400">
+                  Pacing adjustment:{' '}
+                  {generated.preference_adjustment.trained_model_used
+                    ? `Active pacing model adjusted shot length (${generated.preference_adjustment.shot_duration_factor.toFixed(2)}×).`
+                    : generated.preference_adjustment.feedback_count > 0
+                      ? `Explicit feedback adjusted pacing (${generated.preference_adjustment.shot_duration_factor.toFixed(2)}×).`
+                      : 'No learned pacing adjustment applied to this plan.'}
+                </p>
+              )}
+              {generated.semantic_analysis &&
+                !generated.semantic_analysis.used &&
+                (generated.interpretation.theme ||
+                  generated.interpretation.subject_query?.length) && (
+                  <p className="text-[11px] text-neutral-400">
+                    Subject matching was not performed (
+                    {generated.semantic_analysis.reason.replaceAll('_', ' ')}).
+                    Only pacing, color, and local audio/sharpness heuristics
+                    were applied.
+                  </p>
+                )}
               {!!generated.interpretation.not_yet_supported?.length && (
                 <p className="text-amber-300">
                   Not applied yet:{' '}
                   {generated.interpretation.not_yet_supported.join(' · ')}
+                </p>
+              )}
+              {!!generated.analysis_warnings?.length && (
+                <p className="text-amber-300">
+                  Analysis warnings: {generated.analysis_warnings.join(' · ')}
                 </p>
               )}
             </div>

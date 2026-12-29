@@ -40,12 +40,23 @@ def create_feedback(payload: FeedbackCreateRequest, session: Session = Depends(g
         raise HTTPException(status_code=404, detail="Project not found")
     if payload.style_profile_id and session.get(StyleProfile, payload.style_profile_id) is None:
         raise HTTPException(status_code=404, detail="Style profile not found")
+    feedback_data = dict(payload.payload)
+    if payload.subject == "timeline_pacing" and payload.action in {"too_fast", "too_slow"}:
+        # Provenance is assigned by the authenticated local service, not by a
+        # renderer-supplied payload. Demo/reel helpers create their own marks.
+        feedback_data["_training_source"] = "user_feedback"
+        feedback_data["actor"] = "local_user"
+        feedback_data["label_schema_version"] = 2
+    else:
+        feedback_data.pop("_training_source", None)
+        feedback_data.pop("actor", None)
+        feedback_data.pop("label_schema_version", None)
     entry = FeedbackEntry(
         project_id=payload.project_id,
         style_profile_id=payload.style_profile_id,
         subject=payload.subject,
         action=payload.action,
-        payload_json=payload.payload,
+        payload_json=feedback_data,
     )
     session.add(entry)
     session.commit()

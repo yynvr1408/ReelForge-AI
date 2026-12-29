@@ -1,6 +1,6 @@
 # ReelForge AI
 
-[![Release](https://img.shields.io/badge/release-v1.1.0-orange.svg)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.2.0-orange.svg)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-blue.svg)](releases/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Architecture](https://img.shields.io/badge/architecture-Offline--First%20%7C%20Non--Generative-brightgreen.svg)](FEATURES.md)
@@ -17,7 +17,8 @@
 * **Multi-Track Audio Mixing & Ducking**: Independent Background Music (BGM) track and Voiceover track with smart speech auto-ducking powered by sidechain compression.
 * **Expanded Transitions**: Smooth cinematic transitions including Cut, Fade, Crossfade, Wipe Left, Wipe Right, Slide Up, Slide Down, and Dissolve.
 * **Reference Style Learning**: Automatically extracts scene cuts, shot duration cadence, and rhythm from viral short-form reels to guide your timeline edits.
-* **Local Pacing ML Intelligence**: Trains an offline CPU logistic regression model on your footage and editing feedback to personalize cut timing.
+* **Explainable Theme Editing & Optional Local Vision Model**: Built-in offline theme recipes produce a versioned, explainable plan with honest `Technical heuristics only` labeling and per-clip **Approve** / **Flag** review controls. Users may optionally import a SHA-256-verified local ONNX vision model (`cv2.dnn`, CPU) for subject scoring with confidence scores; no models are downloaded at runtime.
+* **Verified Offline Model Import & Local Pacing ML**: Trains an offline CPU logistic regression model strictly from explicit, server-attributed Too Fast/Too Slow timeline ratings (never from staged reels or synthetic examples), with quarantine/exclusion counts, shared training/inference features, 95% Wilson confidence intervals, and verified offline `.json` checkpoint import.
 * **Multi-Track Timeline**: Features beat-snapping, dialogue auto-captions, creative color presets, per-clip audio control (-24 dB to +12 dB), and 50-step undo/redo.
 * **Simplified Folder Navigation**: Direct Windows File Explorer shortcuts, disk capacity meters, and native OS drag-and-drop.
 * **Streamlined Consumer Updates & Rollback**: Clean in-app update checks, 1-click version rollback with zero git/repo clutter, and offline installer management.
@@ -33,6 +34,7 @@ Every updated release maintains its full documentation snapshot in [`docs/readme
 
 | Version | Release Date | Summary | Documentation |
 | :---: | :---: | :--- | :---: |
+| **v1.2.0** | 2026-12-29 | Offline hardening, verified model import, explainable theme editing, security fixes | [README-v1.2.0.md](docs/readme-versions/README-v1.2.0.md) |
 | **v1.1.0** | 2026-11-14 | Custom 3D LUT import, animated captions, multi-track audio ducking, expanded transitions | [README-v1.1.0.md](docs/readme-versions/README-v1.1.0.md) |
 | **v1.0.0** | 2026-11-13 | Production baseline: Clean updates UI, rollback engine, local builds | [README-v1.0.0.md](docs/readme-versions/README-v1.0.0.md) |
 | **v0.3.0** | 2026-11-13 | Training dataset pipeline, folder navigation, native drag-and-drop | [README-v0.3.0.md](docs/readme-versions/README-v0.3.0.md) |
@@ -46,8 +48,8 @@ Every updated release maintains its full documentation snapshot in [`docs/readme
 
 Pre-built Windows installers are available in the local [`releases/`](releases/) directory and on [GitHub Releases](https://github.com/yynvr1408/reelforge-ai-releases/releases):
 
+- **v1.2.0 Installer**: `releases/ReelForge AI-1.2.0 Setup.exe`
 - **v1.1.0 Installer**: `releases/ReelForge AI-1.1.0 Setup.exe`
-- **v1.0.0 Installer**: `releases/ReelForge AI-1.0.0 Setup.exe`
 
 ---
 
@@ -91,7 +93,7 @@ npm run start
 
 ### Verification & Testing
 ```bash
-# Backend test suite (93 unit & integration tests)
+# Backend test suite (111 unit & integration tests)
 cd services/processing
 .\.venv\Scripts\python -m pytest
 

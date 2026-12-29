@@ -31,7 +31,10 @@ export function UpdatesPage() {
 
   useEffect(() => {
     void window.reelforge.getAppVersion().then(setAppInfo);
-    void checkUpdates();
+    void window.reelforge
+      .listLocalReleases()
+      .then(setLocalBuilds)
+      .catch(() => {});
   }, []);
 
   async function checkUpdates() {
@@ -46,6 +49,7 @@ export function UpdatesPage() {
       setUpdateResult(result);
       setReleases(allReleases);
       setLocalBuilds(locals);
+      setError(result.error ?? null);
     } catch (err) {
       setError(
         err instanceof Error
@@ -57,7 +61,11 @@ export function UpdatesPage() {
     }
   }
 
-  async function handleRollback(version: string, installerUrl?: string | null) {
+  async function handleRollback(
+    version: string,
+    installerUrl?: string | null,
+    expectedSha256?: string | null,
+  ) {
     setInstallingVersion(version);
     setInstallMessage(`Preparing rollback package for version ${version}…`);
     setError(null);
@@ -69,7 +77,7 @@ export function UpdatesPage() {
       );
       if (localMatch) {
         setInstallMessage(
-          `Launching local installer for version ${version}. ReelForge AI will close to apply installation…`,
+          `Verifying and launching local installer for version ${version}. ReelForge AI will close to apply installation…`,
         );
         const res = await window.reelforge.installLocalRelease({
           filePath: localMatch.filePath,
@@ -78,14 +86,15 @@ export function UpdatesPage() {
         return;
       }
 
-      // If online URL is available, download and launch
+      // If online URL is available, download, verify digest/signature, and launch
       if (installerUrl) {
         setInstallMessage(
-          `Downloading version ${version} installer package. ReelForge AI will launch the installer and exit…`,
+          `Downloading and verifying version ${version} installer package. ReelForge AI will launch the installer and exit…`,
         );
         const res = await window.reelforge.installRelease({
           installerUrl,
           version,
+          expectedSha256,
         });
         setInstallMessage(res.message);
         return;
@@ -103,14 +112,16 @@ export function UpdatesPage() {
     }
   }
 
-  const currentVersion = appInfo?.version || '1.1.0';
+  const currentVersion = appInfo?.version || '1.2.0';
 
   // Build the complete combined list of available versions for the rollback table
   type VersionRow = {
     version: string;
     publishedAt: string;
     isCurrent: boolean;
+    sourceLabel: string;
     installerUrl?: string | null;
+    installerSha256?: string | null;
   };
 
   const rows: VersionRow[] = [];
@@ -119,12 +130,37 @@ export function UpdatesPage() {
   // Add current version at top
   rows.push({
     version: currentVersion,
-    publishedAt: 'Today',
+    publishedAt: 'Installed',
     isCurrent: true,
+    sourceLabel: 'Active',
   });
   seenVersions.add(currentVersion);
 
-  // Add versions from releases feed
+  // Add discovered local installers first so offline rollback always works
+  for (const local of localBuilds) {
+    if (!seenVersions.has(local.version)) {
+      seenVersions.add(local.version);
+      rows.push({
+        version: local.version,
+        publishedAt: new Date(local.modifiedAt).toLocaleDateString([], {
+          year: 'numeric',
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        isCurrent: local.version === currentVersion,
+        sourceLabel:
+          local.signatureStatus === 'Valid'
+            ? 'Local · Signed'
+            : `Local · ${local.signatureStatus ?? 'SHA-256 ready'}`,
+        installerUrl: null,
+        installerSha256: local.sha256 ?? null,
+      });
+    }
+  }
+
+  // Add versions from online releases feed (when manually checked)
   for (const rel of releases) {
     if (!seenVersions.has(rel.version)) {
       seenVersions.add(rel.version);
@@ -140,19 +176,11 @@ export function UpdatesPage() {
             })
           : 'Recent',
         isCurrent: rel.version === currentVersion,
+        sourceLabel: rel.installerSha256 ? 'Online · Digest' : 'Online',
         installerUrl: rel.installerUrl,
+        installerSha256: rel.installerSha256 ?? null,
       });
     }
-  }
-
-  // Ensure version 1.0.0 is present in the table if not already added
-  if (!seenVersions.has('1.0.0') && currentVersion !== '1.0.0') {
-    rows.push({
-      version: '1.0.0',
-      publishedAt: '11/13/2026 11:50 pm',
-      isCurrent: false,
-      installerUrl: null,
-    });
   }
 
   // Limit display rows if not expanded
@@ -192,6 +220,12 @@ export function UpdatesPage() {
                   void handleRollback(
                     updateResult.latestVersion!,
                     updateResult.installerUrl,
+                    (
+                      updateResult.assets.find(
+                        (a) =>
+                          a.browserDownloadUrl === updateResult.installerUrl,
+                      )?.digest ?? null
+                    )?.replace(/^sha256:/i, '') || null,
                   )
                 }
                 className="mt-4 rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-500 disabled:opacity-50"
@@ -200,13 +234,32 @@ export function UpdatesPage() {
               </button>
             )}
           </div>
-        ) : (
+        ) : updateResult?.error ? (
+          <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-950/15 p-5">
+            <div className="text-sm font-semibold text-amber-300">
+              Could not check online
+            </div>
+            <p className="mt-1 text-xs text-neutral-400">
+              Local editing and rendering remain available offline.
+            </p>
+          </div>
+        ) : updateResult ? (
           <div className="mt-4 rounded-xl border border-emerald-500/30 bg-emerald-950/15 p-5">
             <div className="flex items-center gap-2 text-sm font-semibold text-emerald-400">
               <Check size={16} strokeWidth={2.5} /> Up to date
             </div>
             <p className="mt-1 text-xs text-neutral-400">
               You are running the latest version.
+            </p>
+          </div>
+        ) : (
+          <div className="mt-4 rounded-xl border border-white/10 bg-neutral-950 p-5">
+            <div className="text-sm font-semibold text-neutral-200">
+              Online update check not run
+            </div>
+            <p className="mt-1 text-xs text-neutral-400">
+              Editing, rendering, and training work offline. Check manually when
+              you want to look for a newer release.
             </p>
           </div>
         )}
@@ -220,7 +273,7 @@ export function UpdatesPage() {
             className="flex items-center gap-2 rounded-lg border border-white/15 bg-neutral-800/80 px-4 py-2 text-xs font-semibold text-neutral-200 shadow-sm hover:bg-neutral-800 hover:text-white disabled:opacity-50"
           >
             <RefreshCw size={13} className={checking ? 'animate-spin' : ''} />
-            {checking ? 'Checking for Updates…' : 'Check for Updates'}
+            {checking ? 'Checking online…' : 'Check online for updates'}
           </button>
         </div>
 
@@ -284,7 +337,10 @@ export function UpdatesPage() {
                     </div>
                   </td>
                   <td className="py-4 px-4 text-neutral-400">
-                    {row.publishedAt}
+                    <div>{row.publishedAt}</div>
+                    <div className="text-[10px] text-neutral-500">
+                      {row.sourceLabel}
+                    </div>
                   </td>
                   <td className="py-4 pl-4 pr-6 text-right">
                     {!row.isCurrent && (
@@ -292,7 +348,11 @@ export function UpdatesPage() {
                         type="button"
                         disabled={installingVersion !== null}
                         onClick={() =>
-                          void handleRollback(row.version, row.installerUrl)
+                          void handleRollback(
+                            row.version,
+                            row.installerUrl,
+                            row.installerSha256,
+                          )
                         }
                         className="inline-flex items-center gap-1.5 rounded-md bg-[#c02626] px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#a51d1d] disabled:opacity-50 transition-colors"
                       >

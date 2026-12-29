@@ -18,6 +18,8 @@ export function ModelManagerPage() {
   const [info, setInfo] = useState<ModelManagerInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [expectedSha256, setExpectedSha256] = useState('');
 
   async function refresh() {
     try {
@@ -37,6 +39,7 @@ export function ModelManagerPage() {
   async function changeModel(action: 'promote' | 'rollback') {
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       if (action === 'promote')
         await window.reelforge.promotePacingPreferenceModel();
@@ -44,6 +47,82 @@ export function ModelManagerPage() {
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Model action failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importOfflinePacingModel() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const sourcePath = await window.reelforge.pickPacingModelFile();
+      if (!sourcePath) return;
+      const res = await window.reelforge.importPacingModel({
+        sourcePath,
+        expectedSha256: expectedSha256.trim() || undefined,
+      });
+      setExpectedSha256('');
+      setNotice(
+        `Imported pacing candidate (SHA-256 ${res.sha256.slice(0, 12)}…, ${res.sha256_verified ? 'digest verified' : 'no expected digest supplied'}). Review evaluation gate before promoting.`,
+      );
+      await refresh();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Offline pacing import failed',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importOfflineSemanticModel() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const manifestPath = await window.reelforge.pickSemanticModelManifest();
+      if (!manifestPath) return;
+      const res = await window.reelforge.importSemanticModel({ manifestPath });
+      setNotice(
+        `Imported verified local vision model "${res.name}" (${res.version}). Activate it to enable subject-based clip scoring.`,
+      );
+      await refresh();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Offline semantic import failed',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleSemanticModel(
+    action: 'activate' | 'deactivate' | 'delete',
+    modelId?: string,
+  ) {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (action === 'activate' && modelId) {
+        await window.reelforge.activateSemanticModel(modelId);
+        setNotice(`Activated local semantic model "${modelId}".`);
+      } else if (action === 'deactivate') {
+        await window.reelforge.deactivateSemanticModel();
+        setNotice(
+          'Deactivated local semantic model. Editing uses deterministic local recipes only.',
+        );
+      } else if (action === 'delete' && modelId) {
+        await window.reelforge.deleteSemanticModel(modelId);
+        setNotice(`Removed local semantic model "${modelId}".`);
+      }
+      await refresh();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Semantic model action failed',
+      );
     } finally {
       setBusy(false);
     }
@@ -60,6 +139,11 @@ export function ModelManagerPage() {
   const model = info?.models[0];
   return (
     <div className="flex max-w-4xl flex-col gap-5">
+      {notice && (
+        <p className="rounded-md border border-emerald-500/20 bg-emerald-500/5 p-3 text-xs text-emerald-300">
+          {notice}
+        </p>
+      )}
       {error && (
         <p className="rounded-md border border-red-500/20 bg-red-500/5 p-3 text-sm text-red-300">
           {error}
@@ -195,6 +279,133 @@ export function ModelManagerPage() {
             <RotateCcw size={13} /> Roll back active model
           </button>
         </div>
+
+        <div className="mt-4 border-t border-white/10 pt-4">
+          <h3 className="text-xs font-semibold text-neutral-200">
+            Offline verified pacing checkpoint import
+          </h3>
+          <p className="mt-1 text-[11px] text-neutral-500">
+            Runtime model downloads are disabled. Import a local pacing
+            checkpoint (.json) with optional SHA-256 verification. Imported
+            models land as candidates and still require passing the evaluation
+            gate.
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={expectedSha256}
+              onChange={(e) => setExpectedSha256(e.target.value)}
+              placeholder="Optional expected SHA-256 (64 hex chars)"
+              className="min-w-64 flex-1 rounded-md border border-white/10 bg-neutral-900 px-2.5 py-1.5 font-mono text-[11px] text-neutral-200 placeholder:text-neutral-600"
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void importOfflinePacingModel()}
+              className="rounded-md border border-white/15 bg-neutral-800 px-3 py-1.5 text-xs text-neutral-200 hover:bg-neutral-700 disabled:opacity-40"
+            >
+              Import pacing model (.json)
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="rounded-lg border border-white/10 bg-neutral-950 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-neutral-100">
+              Optional local vision models (ONNX / CPU)
+            </h2>
+            <p className="mt-1 text-xs text-neutral-500">
+              Import a verified local ONNX image-classification package
+              (`manifest.json`, `.onnx`, `labels.json`) for subject-based moment
+              scoring with confidence scores. When none is active, theme edits
+              use deterministic local pacing and color recipes only.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            {info?.active_semantic_model && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void toggleSemanticModel('deactivate')}
+                className="rounded-md border border-white/10 px-3 py-1.5 text-xs text-neutral-300 hover:bg-white/5 disabled:opacity-40"
+              >
+                Deactivate
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void importOfflineSemanticModel()}
+              className="rounded-md bg-orange-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-orange-600 disabled:opacity-40"
+            >
+              Import semantic manifest
+            </button>
+          </div>
+        </div>
+        {(info?.semantic_models ?? []).length === 0 ? (
+          <p className="mt-3 rounded border border-dashed border-white/10 p-3 text-xs text-neutral-500">
+            No local vision model imported. Theme editing currently runs in
+            deterministic heuristic mode only.
+          </p>
+        ) : (
+          <ul className="mt-3 flex flex-col gap-2">
+            {(info?.semantic_models ?? []).map((sm) => (
+              <li
+                key={sm.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-white/10 bg-neutral-900 p-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-neutral-100">
+                      {sm.name}
+                    </span>
+                    <span className="text-neutral-500">v{sm.version}</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] ${
+                        sm.active
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : sm.integrity === 'verified'
+                            ? 'bg-white/10 text-neutral-300'
+                            : 'bg-red-500/15 text-red-300'
+                      }`}
+                    >
+                      {sm.active ? 'Active' : sm.integrity}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-neutral-500">
+                    {sm.label_count} labels · {formatBytes(sm.model_size_bytes)}{' '}
+                    · {sm.license} · SHA-256{' '}
+                    {sm.model_sha256 ? `${sm.model_sha256.slice(0, 12)}…` : '—'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {!sm.active && sm.integrity === 'verified' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void toggleSemanticModel('activate', sm.id)
+                      }
+                      className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
+                    >
+                      Activate
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void toggleSemanticModel('delete', sm.id)}
+                    className="rounded border border-red-500/20 px-2.5 py-1 text-[11px] text-red-300 hover:bg-red-500/10 disabled:opacity-40"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       {info?.hardware && (

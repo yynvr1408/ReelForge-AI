@@ -68,6 +68,9 @@ class ImportResult:
         self.thumbnail_path = thumbnail_path
 
 
+MIN_FREE_DISK_HEADROOM_BYTES = 256 * 1024 * 1024  # 256 MB
+
+
 def import_media_file(settings: Settings, source_path_str: str, destination_root: Path) -> ImportResult:
     try:
         source_path = validate_source_file(Path(source_path_str))
@@ -77,6 +80,17 @@ def import_media_file(settings: Settings, source_path_str: str, destination_root
     kind = classify_kind(source_path)
 
     destination_root.mkdir(parents=True, exist_ok=True)
+    try:
+        file_size = source_path.stat().st_size
+        free_bytes = shutil.disk_usage(destination_root).free
+        if file_size + MIN_FREE_DISK_HEADROOM_BYTES > free_bytes:
+            raise MediaImportError(
+                f"Insufficient free disk space to import {source_path.name} "
+                f"({file_size / (1024 ** 2):.1f} MB needed plus 256 MB headroom, "
+                f"{free_bytes / (1024 ** 2):.1f} MB available)"
+            )
+    except OSError:
+        pass
     storage_name = f"{uuid.uuid4().hex}{source_path.suffix.lower()}"
     storage_path = destination_root / storage_name
 

@@ -23,15 +23,24 @@ class JobHandle:
         return self.cancel_event.is_set()
 
 
+class JobQueueFullError(RuntimeError):
+    pass
+
+
 class JobManager:
-    def __init__(self, max_workers: int = 2) -> None:
+    def __init__(self, max_workers: int = 2, max_pending_jobs: int = 20) -> None:
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="reelforge-job")
         self._handles: dict[str, JobHandle] = {}
+        self._max_pending_jobs = max_pending_jobs
         self._lock = threading.Lock()
 
     def submit(self, job_id: str, fn: Callable[[JobHandle], None]) -> JobHandle:
         handle = JobHandle(job_id=job_id)
         with self._lock:
+            if len(self._handles) >= self._max_pending_jobs:
+                raise JobQueueFullError(
+                    f"Job queue is full ({self._max_pending_jobs} active/queued jobs). Wait for a job to finish."
+                )
             self._handles[job_id] = handle
 
         def _run():
@@ -52,12 +61,20 @@ class JobManager:
         handle.cancel_event.set()
         return True
 
+    def cancel_all(self) -> int:
+        with self._lock:
+            handles = list(self._handles.values())
+        for handle in handles:
+            handle.cancel_event.set()
+        return len(handles)
+
     def is_active(self, job_id: str) -> bool:
         with self._lock:
             return job_id in self._handles
 
-    def shutdown(self) -> None:
-        self._executor.shutdown(wait=False, cancel_futures=True)
+    def shutdown(self, wait: bool = False) -> None:
+        self.cancel_all()
+        self._executor.shutdown(wait=wait, cancel_futures=True)
 
 
 _job_manager: JobManager | None = None

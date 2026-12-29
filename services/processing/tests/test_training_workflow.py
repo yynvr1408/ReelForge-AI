@@ -22,7 +22,11 @@ def _feedback(index: int, action: str) -> FeedbackEntry:
         id=f"feedback-{index}",
         subject="timeline_pacing",
         action=action,
-        payload_json={"target_duration_seconds": 20 + index * 3, "clip_count": 4 + index},
+        payload_json={
+            "_training_source": "user_feedback",
+            "target_duration_seconds": 20 + index * 3,
+            "clip_count": 4 + index,
+        },
     )
 
 

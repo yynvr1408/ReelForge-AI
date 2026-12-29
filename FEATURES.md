@@ -28,11 +28,13 @@ ReelForge AI is an offline-first desktop video editor that analyzes reference vi
 | **Audio Intelligence** | Animated caption presets & styles (TikTok, Minimal, Cine) | v1.1.0 | v1.1.0 | Production |
 | **Rendering Engine** | Expanded transitions (Wipe, Slide, Dissolve, Crossfade) | v1.1.0 | v1.1.0 | Production |
 | **Pacing Model Training** | Offline CPU logistic regression preference model | v0.1.0 | v0.3.0 | Production |
-| **Pacing Model Training** | Cadence & duration extraction from staged reels | v0.3.0 | v1.0.0 | Production |
+| **Pacing Model Training** | Explicit Too Fast/Too Slow timeline ratings; staged reels are not labels | v0.3.0 | v1.1.0 | Production |
 | **Pacing Model Training** | 1-click dataset seeding & self-healing runs | v0.3.0 | v1.0.0 | Production |
 | **Rendering Engine** | Multi-preset aspect ratio export (9:16, 4:5, 16:9, 1:1) | v0.2.2 | v1.0.0 | Production |
 | **Rendering Engine** | Post-render quality scan (black frames & audio clipping) | v0.2.1 | v1.0.0 | Production |
-| **Release & Updates** | GitHub Releases integration & update check | v0.2.0 | v1.0.0 | Production |
+| **Release & Updates** | Manual online update check (zero startup polling) + digest/signature checks | v0.2.0 | v1.2.0 | Production |
+| **Model Manager** | Verified offline pacing checkpoint import (`.json` + SHA-256) | v1.2.0 | v1.2.0 | Production |
+| **Model Manager** | Optional local ONNX vision model import (`cv2.dnn` CPU, SHA-256) | v1.2.0 | v1.2.0 | Production |
 | **Release & Updates** | 1-click version rollback (online & offline) | v0.2.2 | v1.0.0 | Production |
 | **Release & Updates** | Local `.exe` package discovery & offline rollback | v1.0.0 | v1.0.0 | Production |
 
@@ -51,7 +53,7 @@ ReelForge AI is an offline-first desktop video editor that analyzes reference vi
 * **Reference Video Analysis**: Scene cut detection, shot transition speed, visual movement, and tempo extraction.
 * **Style Profiles**: Aggregates shot pacing, rhythm, and transition patterns into reusable style profiles.
 * **Collection Management**: Organize reference reels by theme, genre, or editing aesthetic.
-* **Pacing Preference ML Model**: Local CPU logistic regression model trained on editing feedback and staged reference reels to personalize cut timing.
+* **Pacing Preference ML Model**: Local CPU logistic regression model trained strictly on explicit, server-attributed Too Fast / Too Slow timeline ratings (never on staged reference reels or synthetic examples). Features (`log_target_duration`, `log_clip_count`) are shared across training, manifest metadata, and inference.
 
 ### 3. Multi-Track Timeline & Editing Studio
 * **Interactive Timeline**: Visual multi-track timeline displaying clips, duration boundaries, and playhead scrubbing.
@@ -86,6 +88,6 @@ ReelForge AI is an offline-first desktop video editor that analyzes reference vi
 
 ### 5. Updates & Rollback System
 * **Streamlined Consumer Interface**: Completely removed technical repository URLs, commit hashes, and CI/CD text.
-* **In-App Update Checker**: Checks official releases repository on GitHub for published releases.
-* **1-Click Rollback**: One-click downgrade to previous versions with automated installer download and launch.
-* **Local Offline Builds**: Automatically detects standalone `.exe` installers in the repository's `releases/` directory for instant offline re-installation and rollback.
+* **Manual-Only Update Checker**: Zero network polling on startup or page load. Checking online is a deliberate user action with HTTPS host/path allowlists, redirect validation, and 1 GB download cap.
+* **Digest & Signature Verification**: Verifies SHA-256 digests when published and checks Windows Authenticode signature status before launching online or local installers (`HashMismatch` / `NotTrusted` are blocked).
+* **1-Click Rollback & Offline Builds**: Automatically detects standalone `.exe` installers in the local `releases/` directory for instant offline re-installation and rollback.

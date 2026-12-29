@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.0] - 2026-12-29
+
+### Offline Reliability, Verified Model Import, Explainable Theme Editing & Security Hardening
+
+This release hardens ReelForge AI for reliable offline desktop operation, adds verified offline model import (including optional local ONNX vision models via OpenCV DNN), makes theme editing transparent and reviewable, tightens training provenance and evaluation reporting, and strengthens IPC, path, storage, and installer safety.
+
+#### Added & Enhanced
+* **Offline Reliability & Service Lifecycle**:
+  * Removed background auto-update polling (`update-electron-app`); update checks are strictly manual and local installers are discovered offline.
+  * Added bounded processing-service startup retries (up to 3 attempts on port-conflict/early-exit races), `NO_PROXY=127.0.0.1,localhost`, per-endpoint request timeouts (`10s` / `30s` / `180s`), `AbortSignal` support, and guarded JSON parsing.
+  * Upgraded Windows shutdown and FFmpeg cancellation/timeout to terminate the full process tree (`taskkill /F /T /PID`).
+  * Added log rotation (5 MB cap) and restricted `shell.openExternal` strictly to `https:` with renderer permission requests denied.
+* **Verified Offline Model Import & Optional Local Vision Model**:
+  * Added offline pacing checkpoint import (`.json` + optional/sidecar SHA-256 verification, 10 MB cap, feature/schema validation) staging imports as candidates subject to the promotion gate.
+  * Added optional local ONNX image-classification package support (`cv2.dnn`, CPU only: `manifest.json` + `.onnx` + `labels.json`) with required SHA-256 digest verification, directory containment, size caps, and bounded frame/time inference budgets. Zero runtime downloads.
+* **Explainable Theme Editing & Review Controls**:
+  * Editing brief parser emits a versioned plan (`plan_schema_version: 1`) with `selection_basis`, `subject_query`, `caption_intent`, and `transition_intent`.
+  * Editor displays an **Explainable plan summary** panel stating whether selection used **Technical heuristics only** or an active **Local semantic model + heuristics**, plus semantic confidence badges, surfaced analysis warnings, and undoable per-clip **Approve** / **Flag** review buttons.
+* **Training Data Integrity & Evaluation Limits**:
+  * Shared single-source-of-truth pacing feature extractor (`log_target_duration`, `log_clip_count`) across training, manifest metadata, and inference.
+  * Server-side attribution (`_training_source: "user_feedback"`, `actor: "local_user"`, `label_schema_version: 2`) on explicit pacing ratings only; dataset manifest reports quarantined legacy, excluded synthetic/reel, and malformed counts.
+  * Training reports 95% Wilson confidence intervals, class balance ratio, repeated-holdout balanced accuracy, recommended sample count (30), and small-dataset warnings.
+* **Security, Storage Recovery & Renderer Fixes**:
+  * Strict IPC path validation (`openFolderInShell` allows directories only), `installLocalRelease` folder allowlist + symlink/SHA-256/Authenticode checks, and `installRelease` HTTPS/redirect/1 GB cap/SHA-256/Authenticode verification.
+  * Atomic `storage_settings.json` writes with `.corrupt` backup, absolute/writable/non-system directory validation, SQLite `PRAGMA integrity_check` with automatic backup on corruption, and interrupted `RenderJob` recovery on restart.
+  * Fixed `.cube` LUT validation/containment and return value, validated all `xfade` transitions (`crossfade`, `wipeleft`, `wiperight`, `slideup`, `slidedown`, `dissolve`), honored `bgm.loop`, mapped `ducking_attenuation_db` to `sidechaincompress` ratio, added disk-space checks before media import, and capped batch reference imports (1000) and queued jobs (20).
+* **Fixes**:
+  * Fixed TypeScript error in `EditorPage.tsx`, formatting drift, and 3 stale/failing Python tests (now **111 passing** tests).
+
+---
+
 ## [1.1.0] - 2026-11-14
 
 ### Custom 3D LUT Import, Animated Captions, Multi-Track Audio Ducking & Transitions

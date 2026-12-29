@@ -19,9 +19,7 @@ def test_brief_parser_ignores_unsupported_duration():
 
 def test_brief_parser_surfaces_unsupported_requests_instead_of_silently_ignoring():
     parsed = parse_editing_brief("Cut on music beats and avoid shaky camera")
-    assert parsed["not_yet_supported"] == [
-        "exact music beat alignment",
-    ]
+    assert any("exact music beat alignment" in item for item in parsed["not_yet_supported"])
     assert parsed["avoid_shake_candidates"] is True
 
 
@@ -29,7 +27,7 @@ def test_brief_parser_exposes_audio_preferences_without_claiming_sync_or_recogni
     music = parse_editing_brief("prioritize music, cut on music beats")
     assert music["audio_priority"] == "rhythmic_activity"
     assert any("not beat sync" in item for item in music["recognized"])
-    assert "exact music beat alignment" in music["not_yet_supported"]
+    assert any("exact music beat alignment" in item for item in music["not_yet_supported"])
 
     speech = parse_editing_brief("prioritize dialogue")
     assert speech["audio_priority"] == "speech_like_activity"

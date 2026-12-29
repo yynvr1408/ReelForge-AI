@@ -2,7 +2,6 @@ import { app, BrowserWindow, session, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import started from 'electron-squirrel-startup';
-import { updateElectronApp, UpdateSourceType } from 'update-electron-app';
 
 import { registerIpcHandlers } from './ipcHandlers';
 import {
@@ -62,16 +61,38 @@ function broadcastServiceStatus(
   }
 }
 
+function rotateLogIfLarge(logFile: string, maxBytes = 5 * 1024 * 1024): void {
+  try {
+    const stat = fs.statSync(logFile);
+    if (stat.size >= maxBytes) {
+      const backup = `${logFile}.1`;
+      fs.renameSync(logFile, backup);
+    }
+  } catch {
+    // file may not exist yet
+  }
+}
+
 function appendLog(line: string): void {
   try {
     const logDir = resolvePythonLogDir();
     fs.mkdirSync(logDir, { recursive: true });
-    fs.appendFileSync(
-      path.join(logDir, 'processing-service.stdout.log'),
-      `${line}\n`,
-    );
+    const logFile = path.join(logDir, 'processing-service.stdout.log');
+    rotateLogIfLarge(logFile);
+    fs.appendFileSync(logFile, `${line}\n`);
   } catch {
     // Logging failures must never crash the app.
+  }
+}
+
+function openSafeExternalUrl(rawUrl: string): void {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'https:') {
+      void shell.openExternal(parsed.toString());
+    }
+  } catch {
+    // Ignore malformed or disallowed URL schemes.
   }
 }
 
@@ -127,7 +148,13 @@ function createWindow(): void {
     });
   });
 
-  // Block navigation away from the app shell and force external links
+  session.defaultSession.setPermissionRequestHandler(
+    (_webContents, _permission, callback) => {
+      callback(false);
+    },
+  );
+
+  // Block navigation away from the app shell and force external HTTPS links
   // out to the OS browser instead of into a privileged renderer.
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const isDevServer =
@@ -135,11 +162,11 @@ function createWindow(): void {
       url.startsWith(MAIN_WINDOW_VITE_DEV_SERVER_URL);
     if (!isDevServer) {
       event.preventDefault();
-      void shell.openExternal(url);
+      openSafeExternalUrl(url);
     }
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    openSafeExternalUrl(url);
     return { action: 'deny' };
   });
 
@@ -180,37 +207,11 @@ async function launchProcessingService(): Promise<void> {
   }
 }
 
-function startAutoUpdater(): void {
-  // Electron's own public update service proxies GitHub releases for
-  // Squirrel.Windows/Squirrel.Mac, which is what our Squirrel maker
-  // produces. Dev builds never check for updates.
-  if (!app.isPackaged) return;
-  try {
-    updateElectronApp({
-      updateSource: {
-        type: UpdateSourceType.ElectronPublicUpdateService,
-        repo: 'yynvr1408/reelforge-ai-releases',
-      },
-      updateInterval: '1 hour',
-      logger: {
-        log: (message) => appendLog(`[updater] ${message}`),
-        info: (message) => appendLog(`[updater] ${message}`),
-        warn: (message) => appendLog(`[updater] ${message}`),
-        error: (message) => appendLog(`[updater] ${message}`),
-      },
-    });
-  } catch (error) {
-    writeCrashLog('autoUpdaterInit', error);
-  }
-}
-
 app.whenReady().then(async () => {
   appendLog('[lifecycle] whenReady fired');
   try {
     createWindow();
     appendLog('[lifecycle] createWindow done');
-    startAutoUpdater();
-    appendLog('[lifecycle] startAutoUpdater done');
     registerIpcHandlers(() => serviceClient, mainWindow!);
     ipcMain.handle(IPC_CHANNELS.serviceStatus, () => {
       if (serviceClient) return { state: 'ready' };

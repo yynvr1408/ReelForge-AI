@@ -13,15 +13,60 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
-import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.editing_planner.brief_parser import parse_editing_brief
 
 logger = logging.getLogger(__name__)
+
+
+def _validated_model_brief(value: Any) -> dict[str, Any]:
+    """Keep optional model output inside the same bounds as the local planner."""
+    if not isinstance(value, dict):
+        return {}
+
+    result: dict[str, Any] = {}
+    duration = value.get("target_duration_seconds")
+    if (
+        isinstance(duration, (int, float))
+        and not isinstance(duration, bool)
+        and math.isfinite(float(duration))
+        and 1 <= float(duration) <= 900
+    ):
+        result["target_duration_seconds"] = float(duration)
+
+    shot_duration = value.get("shot_duration_seconds")
+    if (
+        isinstance(shot_duration, (int, float))
+        and not isinstance(shot_duration, bool)
+        and math.isfinite(float(shot_duration))
+        and 0.6 <= float(shot_duration) <= 12
+    ):
+        result["shot_duration_seconds"] = float(shot_duration)
+
+    if isinstance(value.get("aspect_ratio"), str) and value["aspect_ratio"] in {
+        "vertical", "horizontal", "square"
+    }:
+        result["aspect_ratio"] = value["aspect_ratio"]
+    if isinstance(value.get("preserve_original_colors"), bool):
+        result["preserve_original_colors"] = value["preserve_original_colors"]
+    if isinstance(value.get("audio_priority"), str) and value["audio_priority"] in {
+        "rhythmic_activity", "speech_like_activity"
+    }:
+        result["audio_priority"] = value["audio_priority"]
+    if isinstance(value.get("avoid_shake_candidates"), bool):
+        result["avoid_shake_candidates"] = value["avoid_shake_candidates"]
+
+    for key in ("recognized", "not_yet_supported"):
+        items = value.get(key)
+        if isinstance(items, list):
+            result[key] = [item[:300] for item in items[:12] if isinstance(item, str)]
+    return result
 
 
 class BaseLLMAdapter(ABC):
@@ -118,6 +163,9 @@ class LocalOllamaAdapter(BaseLLMAdapter):
     def is_available(self) -> bool:
         """Check if Ollama server responds on the configured port."""
         try:
+            parsed = urlsplit(self.endpoint)
+            if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+                return False
             url = f"{self.endpoint.rstrip('/')}/api/tags"
             req = urllib.request.Request(url, method="GET")
             with urllib.request.urlopen(req, timeout=1.0) as resp:
@@ -151,7 +199,7 @@ class LocalOllamaAdapter(BaseLLMAdapter):
             req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req, timeout=5.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                parsed_json = json.loads(data.get("response", "{}"))
+                parsed_json = _validated_model_brief(json.loads(data.get("response", "{}")))
                 parsed_json["adapter_used"] = self.provider_id
                 parsed_json.setdefault("recognized", [f"Interpreted by {self.display_name}"])
                 parsed_json.setdefault("not_yet_supported", [])
@@ -181,7 +229,10 @@ class CloudOpenAIAdapter(BaseLLMAdapter):
         return f"OpenAI Cloud ({self.model})"
 
     def is_available(self) -> bool:
-        return bool(self.api_key)
+        # Cloud parsing is disabled unless the user deliberately opts in via
+        # the local service environment. Core editing never needs this flag.
+        allow_cloud = os.environ.get("REELFORGE_ALLOW_CLOUD_LLM", "").strip() == "1"
+        return bool(self.api_key) and allow_cloud
 
     def parse_brief(self, text: str | None) -> dict[str, Any]:
         if not text or not self.is_available():
@@ -214,7 +265,7 @@ class CloudOpenAIAdapter(BaseLLMAdapter):
             with urllib.request.urlopen(req, timeout=8.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 content = data["choices"][0]["message"]["content"]
-                parsed_json = json.loads(content)
+                parsed_json = _validated_model_brief(json.loads(content))
                 parsed_json["adapter_used"] = self.provider_id
                 parsed_json.setdefault("recognized", [f"Interpreted by {self.display_name}"])
                 parsed_json.setdefault("not_yet_supported", [])

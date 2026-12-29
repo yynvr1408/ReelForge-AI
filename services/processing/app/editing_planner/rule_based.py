@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import uuid
 
-from app.timeline.schema import Clip, ColorAdjustment, ExportSettings, Timeline, Track
+from app.timeline.schema import Clip, ColorAdjustment, ExportSettings, SemanticMatch, Timeline, Track
 
 DEFAULT_SHOT_DURATION_SECONDS = 3.0
 MIN_SHOT_DURATION_SECONDS = 0.6
@@ -113,6 +113,7 @@ def generate_timeline(
     candidates.sort(
         key=lambda item: (item.get("quality_score") or 0.0)
         + preferences.get(item["media"]["id"], 0.0)
+        + (0.35 * float(item.get("semantic_score", 0.0)) if item.get("semantic_matches") else 0.0)
         + (0.12 * float(item.get(audio_score_field, 0.0)) if audio_score_field else 0.0)
         - (0.2 * float(item.get("shake_candidate_ratio", 0.0)) if avoid_shake_candidates else 0.0),
         reverse=True,
@@ -141,7 +142,20 @@ def generate_timeline(
 
         source_in = candidate["source_in_seconds"] + max(0.0, (available_duration - clip_duration) / 2)
         preference_score = preferences.get(media["id"], 0.0)
+        semantic_matches_raw = candidate.get("semantic_matches") or []
+        semantic_matches = [SemanticMatch.model_validate(m) for m in semantic_matches_raw]
+        selection_basis = (
+            "local_semantic_model+technical_heuristics"
+            if semantic_matches
+            else "technical_heuristics"
+        )
         reason = candidate.get("selection_reason")
+        if semantic_matches:
+            top = semantic_matches[0]
+            reason = (
+                f"{reason + '; ' if reason else ''}"
+                f"local model '{top.model_id or 'semantic'}' matched '{top.label}' ({int(round(top.confidence * 100))}% confidence; review recommended)"
+            )
         if audio_score_field and candidate.get(audio_score_field, 0.0) > 0:
             label = "rhythmic audio activity" if audio_priority == "rhythmic_activity" else "speech-like audio activity"
             reason = f"{reason + '; ' if reason else ''}preferred for higher {label} (coarse heuristic, review before use)"
@@ -162,7 +176,9 @@ def generate_timeline(
                 transition_in="cut",
                 transition_duration_seconds=0.0,
                 quality_score=candidate.get("quality_score"),
-                selection_reason=reason,
+                selection_reason=(reason[:500] if reason else None),
+                selection_basis=selection_basis,
+                semantic_matches=semantic_matches,
             )
         )
         position += clip_duration

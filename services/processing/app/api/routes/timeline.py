@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.database.models import FeedbackEntry, MediaAsset, StyleProfile
 from app.analysis.beat_tracking import calculate_music_sync_score, generate_beat_grid, snap_cuts_to_beats
 from app.analysis.moment_selection import rank_moments
+from app.analysis.semantic_model import score_moments_with_active_model
 from app.analysis.transcription import transcribe_video_dialogue
 from app.core.config import Settings, get_settings
 from app.database.session import get_session
@@ -18,7 +19,7 @@ from app.editing_planner.llm_adapters import get_adapter, list_available_adapter
 from app.security.auth import require_service_token
 from app.timeline.schema import ColorAdjustment, ExportSettings, Timeline
 from app.timeline.validator import is_valid, validate_timeline
-from app.training.pacing_model import predict_adjustment
+from app.training.pacing_model import build_dataset, predict_adjustment
 
 router = APIRouter(prefix="/timeline", tags=["timeline"], dependencies=[Depends(require_service_token)])
 
@@ -72,6 +73,20 @@ def generate(payload: TimelineGenerateRequest, session: Session = Depends(get_se
 
     adapter = get_adapter(payload.llm_adapter)
     interpretation = adapter.parse_brief(payload.editing_brief)
+    if adapter.provider_id != "rule_based":
+        # Preserve deterministic offline theme, color, and safety cues even
+        # when an optional language model adds broader brief interpretation.
+        local = parse_editing_brief(payload.editing_brief)
+        model_recognized = interpretation.get("recognized", [])
+        model_unsupported = interpretation.get("not_yet_supported", [])
+        interpretation = {**interpretation, **local}
+        interpretation["recognized"] = list(
+            dict.fromkeys([*local.get("recognized", []), *model_recognized])
+        )
+        interpretation["not_yet_supported"] = list(
+            dict.fromkeys([*local.get("not_yet_supported", []), *model_unsupported])
+        )
+        interpretation["adapter_used"] = adapter.provider_id
 
     profile_json = None
     if payload.style_profile_id:
@@ -88,9 +103,10 @@ def generate(payload: TimelineGenerateRequest, session: Session = Depends(get_se
     else:
         feedback_query = feedback_query.filter(FeedbackEntry.project_id.is_(None))
     feedback_rows = feedback_query.limit(2000).all()
-    too_fast_count = sum(entry.action == "too_fast" for entry in feedback_rows)
-    too_slow_count = sum(entry.action == "too_slow" for entry in feedback_rows)
-    feedback_total = too_fast_count + too_slow_count
+    _, pacing_labels, _ = build_dataset(feedback_rows)
+    too_fast_count = sum(pacing_labels)
+    too_slow_count = len(pacing_labels) - too_fast_count
+    feedback_total = len(pacing_labels)
     pacing_adjustment = (
         max(0.7, min(1.35, 1.0 + 0.35 * (too_fast_count - too_slow_count) / (feedback_total + 2)))
         if feedback_total
@@ -148,33 +164,86 @@ def generate(payload: TimelineGenerateRequest, session: Session = Depends(get_se
         media_id: {key: round(total / (color_counts[media_id] + 1), 4) for key, total in totals.items()}
         for media_id, totals in color_sums.items()
     }
-    trained_adjustment = predict_adjustment(
-        get_settings().checkpoints_dir,
-        payload.target_duration_seconds or interpretation.get("target_duration_seconds") or 30.0,
-        len(assets),
+    requested_duration = (
+        payload.target_duration_seconds
+        or interpretation.get("target_duration_seconds")
+        or sum(float(asset.duration_seconds or 0.0) for asset in assets)
+        or 30.0
+    )
+    available_source_duration = sum(float(asset.duration_seconds or 0.0) for asset in assets)
+    effective_duration = min(requested_duration, available_source_duration) if available_source_duration > 0 else requested_duration
+    profile_shot_duration = (
+        (profile_json or {}).get("pacing", {}).get("median_shot_duration_seconds", 3.0)
+    )
+    base_shot_duration = interpretation.get("shot_duration_seconds", profile_shot_duration)
+    estimated_clip_count = max(1, int(round(effective_duration / max(0.6, float(base_shot_duration)))))
+    # The model was trained on actual timeline clip count, not the number of
+    # imported source files. Explicit theme/pacing instructions take priority.
+    trained_adjustment = (
+        None
+        if "shot_duration_seconds" in interpretation
+        else predict_adjustment(
+            get_settings().checkpoints_dir,
+            effective_duration,
+            estimated_clip_count,
+        )
     )
     if trained_adjustment is not None:
         pacing_adjustment = trained_adjustment
 
     source_media = []
+    analysis_warnings: list[str] = []
+    settings = get_settings()
+    semantic_query_terms = list(interpretation.get("subject_query") or [])
+    if not semantic_query_terms and interpretation.get("theme"):
+        semantic_query_terms = [str(interpretation["theme"])]
+    semantic_summary: dict = {"used": False, "model_id": None, "model_version": None, "matched_moments": 0, "reason": "no_query"}
     for asset in assets:
         moments = []
         if asset.kind == "video" and Path(asset.storage_path).is_file():
             try:
                 moments = rank_moments(
                     Path(asset.storage_path),
-                    ffmpeg_path=get_settings().ffmpeg_path if interpretation.get("audio_priority") else None,
+                    ffmpeg_path=settings.ffmpeg_path if interpretation.get("audio_priority") else None,
                     analyze_motion=interpretation.get("avoid_shake_candidates", False),
                 )
-            except Exception:
-                # A media analysis failure should not prevent a valid basic edit.
+            except Exception as exc:
+                # A media analysis failure should not prevent a valid basic edit,
+                # but surface it clearly instead of hiding lost analysis.
+                analysis_warnings.append(
+                    f"Moment analysis failed for {Path(asset.original_path).name}; using full-source timing ({type(exc).__name__})."
+                )
                 moments = []
+            if moments and semantic_query_terms:
+                sem = score_moments_with_active_model(
+                    settings.semantic_models_dir,
+                    Path(asset.storage_path),
+                    moments,
+                    semantic_query_terms,
+                )
+                if sem.get("used"):
+                    semantic_summary["used"] = True
+                    semantic_summary["model_id"] = sem.get("model_id")
+                    semantic_summary["model_version"] = sem.get("model_version")
+                    semantic_summary["matched_moments"] += int(sem.get("matches", 0))
+                    semantic_summary["reason"] = "scored"
+                elif not semantic_summary["used"]:
+                    semantic_summary["reason"] = sem.get("reason", "unavailable")
         source_media.append({
             "id": asset.id,
             "duration_seconds": asset.duration_seconds,
             "has_audio": asset.has_audio,
             "moments": moments,
         })
+    if semantic_summary["used"]:
+        interpretation["selection_basis"] = "local_semantic_model+technical_heuristics"
+        interpretation["not_yet_supported"] = [
+            item
+            for item in interpretation.get("not_yet_supported", [])
+            if not item.startswith("semantic scene selection:")
+        ]
+    else:
+        interpretation["selection_basis"] = "technical_heuristics"
 
     try:
         profile_for_plan = dict(profile_json or {})
@@ -185,12 +254,19 @@ def generate(payload: TimelineGenerateRequest, session: Session = Depends(get_se
             adjustments = dict(profile_for_plan.get("user_adjustments") or {})
             adjustments.pop("color", None)
             profile_for_plan["user_adjustments"] = adjustments
+        elif interpretation.get("color_adjustments"):
+            # An explicit theme preset is the requested look for this edit.
+            # It replaces the saved global grade while leaving source media
+            # untouched; the generated timeline remains fully editable.
+            adjustments = dict(profile_for_plan.get("user_adjustments") or {})
+            adjustments["color"] = interpretation["color_adjustments"]
+            profile_for_plan["user_adjustments"] = adjustments
         if "shot_duration_seconds" in interpretation:
             profile_for_plan["pacing"] = {
                 **profile_for_plan.get("pacing", {}),
                 "median_shot_duration_seconds": interpretation["shot_duration_seconds"],
             }
-        elif feedback_total:
+        elif trained_adjustment is not None or feedback_total:
             current_duration = profile_for_plan.get("pacing", {}).get("median_shot_duration_seconds", 3.0)
             profile_for_plan["pacing"] = {
                 **profile_for_plan.get("pacing", {}),
@@ -212,7 +288,11 @@ def generate(payload: TimelineGenerateRequest, session: Session = Depends(get_se
             target_duration_seconds=payload.target_duration_seconds or interpretation.get("target_duration_seconds"),
             export_settings=export_settings,
             selection_preferences=selection_preferences,
-            color_preferences={} if preserve_original_colors else color_preferences,
+            color_preferences=(
+                {}
+                if preserve_original_colors or interpretation.get("color_adjustments")
+                else color_preferences
+            ),
             audio_priority=interpretation.get("audio_priority"),
             avoid_shake_candidates=interpretation.get("avoid_shake_candidates", False),
         )
@@ -245,11 +325,14 @@ def generate(payload: TimelineGenerateRequest, session: Session = Depends(get_se
         "preference_adjustment": {
             "feedback_count": feedback_total,
             "shot_duration_factor": round(pacing_adjustment, 3),
-            "trained_model_used": trained_adjustment is not None,
+            "trained_model_consulted": trained_adjustment is not None,
+            "trained_model_used": trained_adjustment is not None and abs(trained_adjustment - 1.0) >= 0.005,
             "clip_selection_feedback_count": selection_feedback_count,
             "color_feedback_count": 0 if preserve_original_colors else sum(color_counts.values()),
             "color_feedback_overridden_by_brief": preserve_original_colors,
         },
+        "semantic_analysis": semantic_summary,
+        "analysis_warnings": analysis_warnings,
     }
 
 

@@ -50,8 +50,16 @@ def _parse_time_str(time_str: str) -> float | None:
     return None
 
 
-def _fontfile_option() -> str:
-    candidates = (
+_ALLOWED_AUDIO_EXTENSIONS = {".mp3", ".wav", ".aac", ".m4a", ".flac", ".ogg"}
+
+
+def _fontfile_option(extra_font_dirs: list[Path] | None = None) -> str:
+    candidates: list[Path] = []
+    for folder in extra_font_dirs or []:
+        if folder.is_dir():
+            candidates.extend(sorted(folder.glob("*.ttf")))
+            candidates.extend(sorted(folder.glob("*.otf")))
+    candidates.extend(
         [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf",
          Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "segoeui.ttf"]
         if sys.platform == "win32"
@@ -62,8 +70,45 @@ def _fontfile_option() -> str:
     font_path = next((candidate for candidate in candidates if candidate.is_file()), None)
     if font_path is None:
         return ""
-    escaped_path = str(font_path).replace("\\", "\\\\").replace(":", "\\:")
+    escaped_path = str(font_path).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
     return f"fontfile='{escaped_path}':"
+
+
+def _validate_audio_track_path(raw_path: str | None) -> Path | None:
+    if not raw_path:
+        return None
+    candidate = Path(raw_path).resolve()
+    if not candidate.is_file() or candidate.is_symlink():
+        raise RenderError(f"Audio track file not found or invalid: {raw_path}")
+    if candidate.suffix.lower() not in _ALLOWED_AUDIO_EXTENSIONS:
+        raise RenderError(f"Unsupported audio track extension: {candidate.suffix}")
+    return candidate
+
+
+def _terminate_process_tree(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    if sys.platform == "win32" and process.pid:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            process.wait(timeout=5)
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        process.terminate()
+        process.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            process.kill()
+            process.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 def _atempo_chain(speed: float) -> str:
@@ -85,6 +130,7 @@ def build_filter_graph(
     media_paths: dict[str, Path],
     media_has_audio: dict[str, bool] | None = None,
     caption_text_paths: list[Path] | None = None,
+    allowed_lut_dir: Path | None = None,
 ) -> tuple[list[str], str, str, str]:
     """Build the ffmpeg input args and filter_complex graph for a timeline.
 
@@ -128,8 +174,16 @@ def build_filter_graph(
             else ""
         )
         lut_filter = ""
-        if color.lut_path and Path(color.lut_path).exists():
-            escaped_lut = str(Path(color.lut_path).resolve()).replace("\\", "/").replace(":", "\\:")
+        if color.lut_path:
+            lut_file = Path(color.lut_path).resolve()
+            if not lut_file.is_file() or lut_file.is_symlink() or lut_file.suffix.lower() != ".cube":
+                raise RenderError(f"LUT file not found or invalid: {color.lut_path}")
+            if allowed_lut_dir is not None:
+                try:
+                    lut_file.relative_to(allowed_lut_dir.resolve())
+                except ValueError as exc:
+                    raise RenderError(f"LUT path escapes managed LUT storage: {color.lut_path}") from exc
+            escaped_lut = str(lut_file).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
             lut_filter = f",lut3d=file='{escaped_lut}':interp=tetrahedral"
         stabilization_filter = ",deshake=rx=16:ry=16:edge=blank" if clip.stabilize else ""
         fade_in_filter = (
@@ -271,8 +325,8 @@ def build_filter_graph(
     vo = getattr(timeline, "voiceover", None)
     next_input_index = len(input_args) // 2
 
-    if vo and vo.media_path and Path(vo.media_path).exists():
-        vo_path = Path(vo.media_path)
+    vo_path = _validate_audio_track_path(vo.media_path) if vo else None
+    if vo and vo_path:
         input_args.extend(["-i", str(vo_path)])
         vo_idx = next_input_index
         next_input_index += 1
@@ -289,8 +343,8 @@ def build_filter_graph(
         )
         speech_audio = mixed_speech_label
 
-    if bgm and bgm.media_path and Path(bgm.media_path).exists():
-        bgm_path = Path(bgm.media_path)
+    bgm_path = _validate_audio_track_path(bgm.media_path) if bgm else None
+    if bgm and bgm_path:
         input_args.extend(["-i", str(bgm_path)])
         bgm_idx = next_input_index
         next_input_index += 1
@@ -299,18 +353,22 @@ def build_filter_graph(
         fade_out_st = max(0.0, accumulated_duration - bgm.fade_out_seconds)
         bgm_fade_out = f"afade=t=out:st={fade_out_st:.3f}:d={bgm.fade_out_seconds:.3f}" if bgm.fade_out_seconds > 0 else ""
         fade_chain = f",{','.join(f for f in [bgm_fade_in, bgm_fade_out] if f)}" if (bgm_fade_in or bgm_fade_out) else ""
+        loop_filter = "aloop=loop=-1:size=2e+09," if bgm.loop else ""
 
         bgm_base_label = "[bgm_base]"
         filter_parts.append(
-            f"[{bgm_idx}:a]aloop=loop=-1:size=2e+09,atrim=0:{accumulated_duration:.3f},"
+            f"[{bgm_idx}:a]{loop_filter}atrim=0:{accumulated_duration:.3f},"
             f"asetpts=PTS-STARTPTS,volume={bgm_gain:.4f},aresample=48000,"
             f"aformat=sample_fmts=fltp:channel_layouts=stereo{fade_chain}{bgm_base_label}"
         )
 
         if bgm.ducking_enabled:
             bgm_ducked_label = "[bgm_ducked]"
+            # Map user attenuation (-30..0 dB) into a bounded sidechain ratio (1.5..12).
+            attenuation = abs(float(bgm.ducking_attenuation_db))
+            ratio = max(1.5, min(12.0, 1.0 + attenuation / 3.0))
             filter_parts.append(
-                f"{bgm_base_label}{speech_audio}sidechaincompress=threshold=0.08:ratio=4:attack=50:release=350:makeup=1{bgm_ducked_label}"
+                f"{bgm_base_label}{speech_audio}sidechaincompress=threshold=0.06:ratio={ratio:.2f}:attack=50:release=350:makeup=1{bgm_ducked_label}"
             )
             final_audio_label = "[final_mix]"
             filter_parts.append(
@@ -336,6 +394,7 @@ def render_timeline(
     on_progress=None,
     cancelled: Callable[[], bool] | None = None,
     media_has_audio: dict[str, bool] | None = None,
+    allowed_lut_dir: Path | None = None,
 ) -> Path:
     overlays = [overlay for track in timeline.tracks if track.kind == "text" for overlay in track.overlays]
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -354,6 +413,7 @@ def render_timeline(
             on_progress=on_progress,
             cancelled=cancelled,
             media_has_audio=media_has_audio,
+            allowed_lut_dir=allowed_lut_dir,
         )
 
 
@@ -366,17 +426,16 @@ def _render_timeline_with_caption_files(
     on_progress=None,
     cancelled: Callable[[], bool] | None = None,
     media_has_audio: dict[str, bool] | None = None,
+    allowed_lut_dir: Path | None = None,
 ) -> Path:
-    """Render the given timeline to `output_path` using FFmpeg.
-
-    `on_progress` is an optional callable(RenderProgress) invoked at
-    coarse stage boundaries. FFmpeg's own byte/time progress is not
-    parsed yet; callers should treat this as stage-only progress, not a
-    percentage, per the no-invented-progress rule.
-    """
+    """Render the given timeline to `output_path` using FFmpeg."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     input_args, filter_complex, video_out, audio_out = build_filter_graph(
-        timeline, media_paths, media_has_audio, caption_text_paths
+        timeline,
+        media_paths,
+        media_has_audio,
+        caption_text_paths,
+        allowed_lut_dir=allowed_lut_dir,
     )
 
     if on_progress:
@@ -405,6 +464,7 @@ def _render_timeline_with_caption_files(
         caption_work_dir = caption_text_paths[0].parent if caption_text_paths else None
         process = subprocess.Popen(
             args,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=stderr_file,
             text=True,
@@ -483,12 +543,7 @@ def _render_timeline_with_caption_files(
         started = time.monotonic()
         while process.poll() is None:
             if cancelled and cancelled():
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                _terminate_process_tree(process)
                 if process.stdout:
                     try:
                         process.stdout.close()
@@ -498,8 +553,7 @@ def _render_timeline_with_caption_files(
                 output_path.unlink(missing_ok=True)
                 raise RenderCancelled("Render cancelled")
             if time.monotonic() - started > 600.0:
-                process.kill()
-                process.wait()
+                _terminate_process_tree(process)
                 if process.stdout:
                     try:
                         process.stdout.close()
